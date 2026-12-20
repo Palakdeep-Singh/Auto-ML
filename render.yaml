@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: automl
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # ONE worker: datasets, training progress and results live in process memory.
+    startCommand: gunicorn wsgi:app --workers 1 --threads 8 --timeout 300
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: SECRET_KEY
+        generateValue: true
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_API_KEY
+        sync: false   # set in the Render dashboard, never committed
