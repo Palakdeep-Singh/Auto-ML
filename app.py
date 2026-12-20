@@ -875,6 +875,11 @@ def upload():
     return render_template("upload.html")
 
 
+@app.route("/healthz")
+def healthz():
+    return jsonify(status="ok")
+
+
 @app.route("/favicon.ico")
 def favicon():
     return '', 204
