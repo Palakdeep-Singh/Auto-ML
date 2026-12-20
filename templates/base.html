@@ -153,7 +153,43 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
   .sidebar.mob-open{transform:translateX(0);opacity:1;visibility:visible}
   .main{margin-left:0!important}
 }
-@media(max-width:640px){.page{padding:16px 14px 70px}}
+@media(max-width:640px){
+  .page{padding:16px 14px 70px}
+  .card-head { flex-direction: column; align-items: flex-start; }
+  .stats-grid, .status-row { grid-template-columns: 1fr; }
+  .mrow { grid-template-columns: 1fr !important; gap: 8px !important; }
+  .stage-wrap { display: block !important; margin-bottom: 15px; }
+}
+
+/* ── AI ASSISTANT ── */
+.ai-fab{position:fixed;right:22px;bottom:22px;z-index:900;height:52px;padding:0 20px 0 16px;border-radius:26px;border:none;cursor:pointer;background:linear-gradient(135deg,var(--p),#7c3aed);color:#fff;font:600 .9rem 'DM Sans',sans-serif;display:flex;align-items:center;gap:9px;box-shadow:0 8px 28px rgba(37,99,235,.45);transition:transform .18s}
+.ai-fab:hover{transform:translateY(-2px)}
+.ai-panel{position:fixed;right:22px;bottom:86px;z-index:950;width:420px;max-width:calc(100vw - 28px);height:min(640px,calc(100vh - 110px));background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-lg);display:none;flex-direction:column;overflow:hidden;animation:modalIn .2s ease}
+.ai-panel.open{display:flex}
+.ai-head{padding:14px 16px;background:linear-gradient(135deg,var(--p),#7c3aed);color:#fff;display:flex;align-items:center;gap:10px}
+.ai-head b{font-size:.95rem;flex:1}.ai-head small{display:block;font-weight:400;opacity:.8;font-size:.7rem}
+.ai-head button{background:rgba(255,255,255,.18);border:none;color:#fff;width:28px;height:28px;border-radius:8px;cursor:pointer}
+.ai-msgs{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px;background:#f8fafc}
+.ai-m{max-width:92%;padding:10px 13px;border-radius:12px;font-size:.84rem;line-height:1.6;word-wrap:break-word}
+.ai-m.u{align-self:flex-end;background:var(--p);color:#fff;border-bottom-right-radius:3px;white-space:pre-wrap}
+.ai-m.a{align-self:flex-start;background:#fff;border:1px solid var(--border);border-bottom-left-radius:3px}
+.ai-m.a p{margin:0 0 8px}.ai-m.a p:last-child{margin:0}
+.ai-m.a ul,.ai-m.a ol{margin:4px 0 8px;padding-left:20px}
+.ai-m.a code{background:#eef2f7;padding:1px 5px;border-radius:4px;font-family:'DM Mono',monospace;font-size:.78rem}
+.ai-m.a pre{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:8px;overflow-x:auto;font-size:.76rem;margin:6px 0}
+.ai-m.a pre code{background:none;padding:0;color:inherit}
+.ai-m.a h4{margin:8px 0 4px;font-size:.88rem}
+.ai-m.err{background:var(--dl);color:#991b1b;border-color:#fecaca}
+.ai-cur::after{content:'▍';animation:blink 1s steps(2) infinite;color:var(--p);margin-left:1px}
+@keyframes blink{50%{opacity:0}}
+.ai-chips{padding:8px 12px 0;display:flex;flex-wrap:wrap;gap:6px;background:#f8fafc}
+.ai-chip{border:1px solid var(--p2);background:var(--pl);color:var(--p);font:500 .72rem 'DM Sans',sans-serif;padding:5px 10px;border-radius:14px;cursor:pointer}
+.ai-chip:hover{background:var(--p2)}
+.ai-in{display:flex;gap:8px;padding:12px;border-top:1px solid var(--border);background:#fff}
+.ai-in textarea{flex:1;resize:none;border:1.5px solid var(--border);border-radius:10px;padding:9px 11px;font:.85rem 'DM Sans',sans-serif;max-height:90px;outline:none}
+.ai-in textarea:focus{border-color:var(--p)}
+.ai-in button{width:40px;border:none;border-radius:10px;background:var(--p);color:#fff;cursor:pointer}
+.ai-in button:disabled{opacity:.5;cursor:not-allowed}
 </style>
 {% block head %}{% endblock %}
 </head>
@@ -240,6 +276,90 @@ setTimeout(()=>{
     setTimeout(()=>a.remove(),350);
   });
 },5000);
+</script>
+
+<button class="ai-fab" id="aiFab" onclick="AIW.toggle()"><i class="fas fa-wand-magic-sparkles"></i> Ask AI</button>
+<div class="ai-panel" id="aiPanel">
+  <div class="ai-head"><i class="fas fa-robot"></i><b>AutoML Assistant<small>Knows your data, results and pipeline</small></b>
+    <button title="New chat" onclick="AIW.reset()"><i class="fas fa-rotate-right"></i></button>
+    <button title="Close" onclick="AIW.toggle()"><i class="fas fa-xmark"></i></button></div>
+  <div class="ai-msgs" id="aiMsgs"></div>
+  <div class="ai-chips" id="aiChips"></div>
+  <div class="ai-in"><textarea id="aiText" rows="1" placeholder="Ask anything about your data or models…"></textarea>
+    <button id="aiSend" onclick="AIW.send()"><i class="fas fa-paper-plane"></i></button></div>
+</div>
+<script>
+const AIW=(()=>{
+  const $=id=>document.getElementById(id); let hist=[], busy=false;
+  const CHIPS=[["Explain my results","Explain my results in simple terms. Is the best model trustworthy?"],
+    ["Overfitting / underfitting?","Check every model for overfitting or underfitting using the train, CV and test numbers, and tell me what to change for each."],
+    ["Compare models","Compare the models: which should I pick and why? Are any statistically tied? Consider speed and simplicity."],
+    ["How to improve score","Give me a prioritised plan to improve the score, based on my actual results and data."],
+    ["Explain this page","Explain what this page does and what I should do next."],
+    ["Explain a metric","Explain the metrics shown for my problem type in plain language, with my real values."]];
+  function esc(t){return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+  function inline(t){return t.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<i>$2</i>');}
+  function md(src){
+    let out='',list=null,code=false,buf=[];
+    const close=()=>{if(list){out+='</'+list+'>';list=null;}};
+    for(const raw of src.split('\n')){
+      if(raw.trim().startsWith('```')){ if(code){out+='<pre><code>'+esc(buf.join('\n'))+'</code></pre>';buf=[];code=false;} else {close();code=true;} continue;}
+      if(code){buf.push(raw);continue;}
+      const line=esc(raw); let m;
+      if((m=line.match(/^\s*[-*•]\s+(.*)/))){ if(list!=='ul'){close();out+='<ul>';list='ul';} out+='<li>'+inline(m[1])+'</li>'; }
+      else if((m=line.match(/^\s*\d+[.)]\s+(.*)/))){ if(list!=='ol'){close();out+='<ol>';list='ol';} out+='<li>'+inline(m[1])+'</li>'; }
+      else if((m=line.match(/^#{1,4}\s+(.*)/))){ close(); out+='<h4>'+inline(m[1])+'</h4>'; }
+      else if(line.trim()===''){ close(); }
+      else { close(); out+='<p>'+inline(line)+'</p>'; }
+    }
+    if(code) out+='<pre><code>'+esc(buf.join('\n'))+'</code></pre>'; close(); return out;
+  }
+  function add(role,text){const d=document.createElement('div');d.className='ai-m '+(role==='user'?'u':'a');
+    if(role==='user')d.textContent=text; else d.innerHTML=md(text); $('aiMsgs').appendChild(d); scroll(); return d;}
+  function scroll(){const m=$('aiMsgs');m.scrollTop=m.scrollHeight;}
+  // typewriter: reveal incoming text word by word at a steady pace, speeding up if we fall behind
+  function typewriter(el){
+    let queue=[],shown='',timer=null,done=false,resolve;
+    const p=new Promise(r=>resolve=r);
+    function tick(){
+      if(!queue.length){ if(done){clearInterval(timer);el.classList.remove('ai-cur');el.innerHTML=md(shown);resolve(shown);} return; }
+      const n=queue.length>60?5:queue.length>25?3:1;
+      shown+=queue.splice(0,n).join('');
+      el.innerHTML=md(shown); el.classList.add('ai-cur'); scroll();
+    }
+    timer=setInterval(tick,32);
+    return {push(t){queue.push(...(t.match(/\s*\S+\s*|\s+/g)||[t]));}, end(){done=true;}, done:p};
+  }
+  async function send(text){
+    text=(text||$('aiText').value).trim(); if(!text||busy) return;
+    busy=true; $('aiSend').disabled=true; $('aiText').value=''; $('aiChips').style.display='none';
+    add('user',text); hist.push({role:'user',content:text});
+    const el=add('assistant',''); el.classList.add('ai-cur'); const tw=typewriter(el);
+    try{
+      const r=await fetch('/api/ai/chat',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({messages:hist,page:location.pathname})});
+      if(!r.ok){const j=await r.json();throw new Error(j.error||'Request failed');}
+      const rd=r.body.getReader(),dec=new TextDecoder(); let buf='';
+      while(true){
+        const {value,done}=await rd.read(); if(done)break;
+        buf+=dec.decode(value,{stream:true}); const parts=buf.split('\n\n'); buf=parts.pop();
+        for(const p of parts){ if(!p.startsWith('data:'))continue; const d=p.slice(5).trim(); if(d==='[DONE]')continue;
+          const j=JSON.parse(d); if(j.error)throw new Error(j.error); if(j.t)tw.push(j.t); }
+      }
+      tw.end(); const full=await tw.done; hist.push({role:'assistant',content:full});
+    }catch(e){
+      tw.end(); await tw.done; el.classList.add('err'); el.innerHTML+= '<p><b>Assistant unavailable:</b> '+esc(String(e.message||e))+'</p>'; hist.pop();
+    }
+    busy=false; $('aiSend').disabled=false; $('aiText').focus();
+  }
+  function reset(){hist=[];$('aiMsgs').innerHTML='';$('aiChips').style.display='flex';greet();}
+  function greet(){add('assistant',"Hi! I can see your dataset, pipeline and training results. Ask me to **explain results**, **diagnose overfitting/underfitting**, **compare models**, or **suggest how to improve**. On the Model Training page I can also configure the pipeline for you.");}
+  function toggle(){const p=$('aiPanel');p.classList.toggle('open'); if(p.classList.contains('open'))$('aiText').focus();}
+  CHIPS.forEach(([l,q])=>{const b=document.createElement('button');b.className='ai-chip';b.textContent=l;b.onclick=()=>send(q);$('aiChips').appendChild(b);});
+  $('aiText').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}});
+  greet();
+  return {toggle,send,reset,typewriter,md};
+})();
 </script>
 {% block scripts %}{% endblock %}
 </body>

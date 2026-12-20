@@ -1,41 +1,29 @@
 import os
 import math
 import io
-import base64
 import json
 import time
 import logging
 import threading
-import traceback
 import warnings
 
 import matplotlib
 matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import joblib
-import seaborn as sns
 
 from datetime import datetime
-from flask import Flask, render_template, request, redirect, send_file, url_for, jsonify, flash, session, Response
-from pandas.api.types import is_numeric_dtype, is_string_dtype
-from sklearn.compose import ColumnTransformer
-from sklearn.model_selection import train_test_split, GridSearchCV, cross_val_score, RandomizedSearchCV
-from sklearn.preprocessing import StandardScaler, RobustScaler, LabelEncoder, OneHotEncoder
-from sklearn.impute import SimpleImputer, KNNImputer
+from flask import Flask, render_template, request, redirect, send_file, url_for, jsonify, flash, Response
+from pandas.api.types import is_numeric_dtype
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.metrics import (
-    r2_score, mean_squared_error, mean_absolute_error,
-    accuracy_score, precision_score, recall_score, f1_score
-)
-from sklearn.pipeline import Pipeline
-from sklearn.base import clone
 
-from models_registry import MODEL_REGISTRY
-from state import *
-from utility import *
+from automl.models_registry import MODEL_REGISTRY
+from automl import ai as AI
+from automl.state import DATASTORE, TRAINING_STATUS, PROCESS_STATUS
+from automl.utils import (generate_eda_report, create_visualizations, get_column_analysis,
+                          detect_column_type, safe_numeric_conversion)
 
 # ---------------------------------------------------------------------------
 # Warnings suppression
@@ -57,6 +45,7 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 logger = logging.getLogger(__name__)
+AI.load_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -165,7 +154,7 @@ def index():
             DATASTORE["original_df"] = df
             DATASTORE["original_missing"] = {
                 "numeric":     int(df.select_dtypes(include="number").isna().sum().sum()),
-                "categorical": int(df.select_dtypes(include="object").isna().sum().sum())
+                "categorical": int(df.select_dtypes(exclude="number").isna().sum().sum())
             }
 
             df_clean = df.copy()
@@ -241,999 +230,534 @@ def dataset_overview():
     )
 
 
+
+# ===========================================================================
+# PIPELINE ROUTES (rewritten around automl.engine -- leak-free training)
+# ===========================================================================
+from automl import engine as E
+
+
+def _jsonable(o):
+    if isinstance(o, dict):
+        return {str(k): _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        v = float(o)
+        return None if (math.isnan(v) or math.isinf(v)) else v
+    if isinstance(o, float):
+        return None if (math.isnan(o) or math.isinf(o)) else o
+    if isinstance(o, np.ndarray):
+        return _jsonable(o.tolist())
+    return o
+
+
 @app.route("/target", methods=["GET", "POST"])
 def select_target():
-    """Enhanced target selection with automatic zero-inflated detection."""
     df = DATASTORE.get("cleaned_df")
     if df is None:
         return redirect(url_for("index"))
 
-    dataset_size    = len(df)
+    dataset_size = len(df)
     is_large_dataset = dataset_size > 10000
-
     if "column_analysis" not in DATASTORE:
         DATASTORE["column_analysis"] = get_column_analysis(df)
     column_analysis = DATASTORE["column_analysis"]
 
+    def render_err(msg):
+        return render_template("target.html", columns=df.columns.tolist(),
+                               column_analysis=column_analysis, dataset_size=dataset_size,
+                               is_large_dataset=is_large_dataset, error=msg)
+
     if request.method == "POST":
-        target_col       = request.form.get("target")
-        auto_clean       = request.form.get("auto_clean") == "on"
-        feature_strategy = request.form.get("feature_strategy", "auto")
-
-        if not target_col:
-            return render_template(
-                "target.html",
-                columns=df.columns.tolist(),
-                column_analysis=column_analysis,
-                dataset_size=dataset_size,
-                is_large_dataset=is_large_dataset,
-                error="Please select a target column"
-            )
-
+        target_col = request.form.get("target")
+        task_override = request.form.get("task_override", "auto")
+        if not target_col or target_col not in df.columns:
+            return render_err("Please select a target column")
         try:
-            logger.info("TARGET SELECTION: Processing column '%s'", target_col)
-            DATASTORE["target_column"] = target_col
-
-            # ------------------------------------------------------------------
-            # 1. Auto-clean
-            # ------------------------------------------------------------------
-            if auto_clean:
-                logger.info("Applying auto-cleaning to features...")
-                feature_cols = [col for col in df.columns if col != target_col]
-
-                numeric_cols = df[feature_cols].select_dtypes(include=[np.number]).columns.tolist()
-                if numeric_cols:
-                    df[numeric_cols] = df[numeric_cols].fillna(df[numeric_cols].median())
-                    logger.info("  Imputed %d numeric columns with median", len(numeric_cols))
-
-                cat_cols = df[feature_cols].select_dtypes(include=['object']).columns.tolist()
-                for col in cat_cols:
-                    if col in df.columns:
-                        mode_val = df[col].mode()
-                        df[col] = df[col].fillna(mode_val.iloc[0] if not mode_val.empty else 'missing')
-                logger.info("  Imputed %d categorical columns with mode", len(cat_cols))
-
-                DATASTORE["cleaned_df"]        = df
-                DATASTORE["current_df"]        = df
-                DATASTORE["auto_clean_applied"] = True
-            else:
-                DATASTORE["auto_clean_applied"] = False
-
-            # ------------------------------------------------------------------
-            # 2. Prepare target variable
-            # ------------------------------------------------------------------
-            logger.info("Analyzing target column '%s'...", target_col)
-            target_series = df[target_col]
-
-            target_stats = {
-                "total_rows":        len(target_series),
-                "missing_count":     int(target_series.isna().sum()),
-                "missing_percentage": float(target_series.isna().mean() * 100),
-                "zero_count":        int((target_series == 0).sum() if is_numeric_dtype(target_series) else 0),
-                "zero_percentage":   float((target_series == 0).mean() * 100 if is_numeric_dtype(target_series) else 0),
-                "unique_values":     int(target_series.nunique()),
-                "dtype":             str(target_series.dtype)
-            }
-
-            target_info = prepare_target(target_series)
-            task_type   = target_info["type"]
-            logger.info("  Detected task type: %s", task_type)
-
-            # ------------------------------------------------------------------
-            # 3. Store target information
-            # ------------------------------------------------------------------
-            DATASTORE["target_info"]      = target_info
-            DATASTORE["task_type"]        = task_type
-            DATASTORE["target_stats"]     = target_stats
-            DATASTORE["feature_strategy"] = feature_strategy
-
-            if task_type in ["zero_inflated_regression", "zero_inflated_classification"]:
-                y_binary = target_info["binary_target"]
-                DATASTORE["y_binary"] = y_binary
-                DATASTORE["y"]        = y_binary
-
-                if "regression_target" in target_info:
-                    DATASTORE["y_regression"] = target_info["regression_target"]
-                if "regression_target_transformed" in target_info:
-                    DATASTORE["y_regression_transformed"] = target_info["regression_target_transformed"]
-                if "classification_target" in target_info:
-                    DATASTORE["y_classification"] = target_info["classification_target"]
-
-                y_align = y_binary
-
-            elif "processed_target" in target_info:
-                y_align = target_info["processed_target"]
-                DATASTORE["y"]         = y_align
-                DATASTORE["y_aligned"] = y_align
-            else:
-                y_align = target_series.dropna()
-                DATASTORE["y"]         = y_align
-                DATASTORE["y_aligned"] = y_align
-
-            # ------------------------------------------------------------------
-            # 4. Prepare features (X)
-            # ------------------------------------------------------------------
-            X_original = df.drop(columns=[target_col])
-            X_original = X_original.loc[y_align.index]
-            DATASTORE["X_original"] = X_original
-            logger.info("  Feature matrix shape: %s", X_original.shape)
-
-            # ------------------------------------------------------------------
-            # 5. Warnings / messages
-            # ------------------------------------------------------------------
-            messages     = []
-            warning_type = "info"
-
-            if target_stats["missing_count"] > 0:
-                msg = (f"Dropped {target_stats['missing_count']} rows "
-                       f"({target_stats['missing_percentage']:.1f}%) with missing target values")
-                messages.append(msg)
-                logger.warning(msg)
-
-            if task_type in ["zero_inflated_regression", "zero_inflated_classification"]:
-                zero_ratio       = target_info.get("zero_ratio", 0)
-                non_zero_samples = target_info.get("non_zero_samples", 0)
-                msg = (f"Zero-inflated target detected: {zero_ratio:.1%} zeros. "
-                       f"Using two-stage model approach with {non_zero_samples:,} non-zero samples.")
-                messages.append(msg)
-                warning_type = "warning"
-                logger.warning(msg)
-
-            elif task_type in ["binary_classification", "multiclass_classification"]:
-                if "processed_target" in target_info:
-                    class_counts   = target_info["processed_target"].value_counts()
-                    if len(class_counts) > 0:
-                        majority_ratio = class_counts.iloc[0] / len(target_info["processed_target"])
-                        if majority_ratio > 0.8:
-                            msg = f"Class imbalance detected: majority class is {majority_ratio:.1%} of data"
-                            messages.append(msg)
-                            logger.warning(msg)
-
-            if len(y_align) < 100:
-                msg = f"Small dataset after cleaning: {len(y_align)} samples"
-                messages.append(msg)
-                warning_type = "warning"
-                logger.warning(msg)
-
-            DATASTORE["target_messages"] = {"messages": messages, "type": warning_type}
-            for msg in messages:
-                flash(msg, warning_type)
-
-            # ------------------------------------------------------------------
-            # 6. Target summary
-            # ------------------------------------------------------------------
-            target_summary = {
-                "column":       target_col,
-                "task_type":    task_type,
-                "original_rows": target_stats["total_rows"],
-                "final_rows":   len(y_align),
-                "dropped_rows": target_stats["total_rows"] - len(y_align),
-                "zero_percentage": target_info.get("zero_ratio", 0) * 100,
-                "unique_values": target_stats["unique_values"],
-                "dtype":        target_stats["dtype"]
-            }
-
-            if task_type in ["zero_inflated_regression", "zero_inflated_classification"]:
-                target_summary["non_zero_samples"] = target_info.get("non_zero_samples", 0)
-                target_summary["transformation"]   = target_info.get("transformation", "none")
-
-            DATASTORE["target_summary"] = target_summary
-
-            return redirect(url_for("fe_auto"))
-
+            X, y, task, notes, dropped = E.prepare_features(
+                df, target_col, None if task_override == "auto" else task_override)
         except Exception as e:
-            error_msg = str(e)
-            logger.error("ERROR in target selection: %s", error_msg, exc_info=True)
+            logger.error("Target preparation failed: %s", e, exc_info=True)
+            return render_err(f"Could not prepare target '{target_col}': {e}")
 
-            if "memory" in error_msg.lower():
-                error_msg = "Memory error. Try a smaller dataset or sample your data first."
-            elif "conversion" in error_msg.lower() or "numeric" in error_msg.lower():
-                error_msg = (f"Cannot convert target column '{target_col}' to appropriate format. "
-                             f"Try selecting a different column.")
-            elif "not enough" in error_msg.lower() or "insufficient" in error_msg.lower():
-                error_msg = ("Not enough valid data points after cleaning. "
-                             "Try a different target column or enable auto-cleaning.")
+        if len(y) < 20:
+            return render_err(f"Only {len(y)} usable rows - need at least 20.")
+        if task == "classification" and y.nunique() < 2:
+            return render_err("The target has only one class - nothing to learn.")
+        if task == "classification" and y.nunique() > 50:
+            return render_err(f"The target has {y.nunique()} distinct classes. "
+                              "Choose 'Regression' under Problem Type or a different column.")
 
-            return render_template(
-                "target.html",
-                columns=df.columns.tolist(),
-                column_analysis=column_analysis,
-                dataset_size=dataset_size,
-                is_large_dataset=is_large_dataset,
-                error=f"Error processing target column: {error_msg}"
-            )
+        # reset everything downstream of the target
+        for k in ("X_processed", "selected_features", "feature_scores", "training_results",
+                  "best_model", "fitted_models", "fe_summary", "feature_engineering_summary",
+                  "split_info"):
+            DATASTORE.pop(k, None)
+        TRAINING_STATUS.update({"running": False, "done": False, "error": None, "message": "Idle",
+                                "progress": 0, "current_model": None})
+        PROCESS_STATUS.update({"progress": 0, "stage": "idle", "operation": "", "message": "",
+                               "done": False, "error": None})
 
-    # GET
+        series = df[target_col]
+        DATASTORE.update({
+            "target_column": target_col, "task_type": task, "task_override": task_override,
+            "X_original": X, "y_aligned": y, "y": y,
+            "target_stats": {"total_rows": len(series), "missing_count": int(series.isna().sum()),
+                             "unique_values": int(series.nunique()), "dtype": str(series.dtype)},
+            "target_info": {"type": task},
+            "prep_notes": notes, "dropped_columns": dropped,
+        })
+        msgs = list(notes)
+        if task == "classification":
+            share = y.value_counts(normalize=True).iloc[0]
+            if share > 0.7:
+                msgs.append(f"Class imbalance: majority class is {share:.0%}. Models are ranked by "
+                            "balanced accuracy instead of accuracy.")
+        if len(y) < 200:
+            msgs.append(f"Small dataset ({len(y)} rows): results will be noisy.")
+        DATASTORE["target_summary"] = {
+            "column": target_col, "task_type": task, "original_rows": len(series),
+            "final_rows": len(y), "dropped_rows": len(series) - len(y),
+            "unique_values": int(series.nunique()), "dtype": str(series.dtype)}
+        for m in msgs:
+            flash(m, "info")
+        return redirect(url_for("fe_auto"))
+
     previous_target = DATASTORE.get("target_column", "")
-
-    if not column_analysis:
-        column_analysis             = get_column_analysis(df)
-        DATASTORE["column_analysis"] = column_analysis
-
-    for col_info in column_analysis:
-        col_name = col_info["name"]
-        if col_name in df.columns:
-            series = df[col_name]
-            if is_numeric_dtype(series):
-                zero_ratio = (series == 0).mean()
-                if zero_ratio > 0.3:
-                    col_info["is_zero_inflated"] = True
-                    col_info["zero_percentage"]  = f"{zero_ratio*100:.1f}%"
-                    if 0.3 < zero_ratio < 0.9:
-                        non_zero = series[series != 0]
-                        if len(non_zero) > 0 and non_zero.nunique() > 5:
-                            col_info["suggested"] = True
-                            col_info["reason"]    = (
-                                f"Good for zero-inflated modeling "
-                                f"({zero_ratio*100:.1f}% zeros, {non_zero.nunique()} unique non-zero values)"
-                            )
-                else:
-                    col_info["is_zero_inflated"] = False
-
-    return render_template(
-        "target.html",
-        columns=df.columns.tolist(),
-        column_analysis=column_analysis,
-        dataset_size=dataset_size,
-        is_large_dataset=is_large_dataset,
-        previous_target=previous_target,
-        auto_clean_default=DATASTORE.get("auto_clean_applied", False)
-    )
+    return render_template("target.html", columns=df.columns.tolist(), column_analysis=column_analysis,
+                           dataset_size=dataset_size, is_large_dataset=is_large_dataset,
+                           previous_target=previous_target,
+                           previous_override=DATASTORE.get("task_override", "auto"))
 
 
+# ---------------------------------------------------------------------------
+# Preprocessing (analysis only: every fitted step lives inside the model
+# pipeline and is fit on training rows, so nothing here can leak)
+# ---------------------------------------------------------------------------
 @app.route("/fe_auto", methods=["GET"])
 def fe_auto():
-    """Feature engineering page with zero-inflated support."""
-    X_original    = DATASTORE.get("X_original")
-    task_type     = DATASTORE.get("task_type")
-    target_column = DATASTORE.get("target_column")
-    target_info   = DATASTORE.get("target_info")
-
+    X_original = DATASTORE.get("X_original")
     if X_original is None:
         flash("Missing feature data. Please select a target column first.", "error")
         return redirect(url_for("select_target"))
+    PROCESS_STATUS.update({"progress": 0, "stage": "idle", "operation": "", "message": "",
+                           "done": False, "error": None})
+    return render_template("fe_auto.html", task_type=DATASTORE.get("task_type"),
+                           target_column=DATASTORE.get("target_column"),
+                           x_shape=X_original.shape, y_length=len(DATASTORE["y_aligned"]),
+                           zero_inflated_info=None, display_message="", has_data=True)
 
-    y_display       = None
-    display_message = ""
 
-    if task_type in ["zero_inflated_regression", "zero_inflated_classification"]:
-        y_binary = DATASTORE.get("y_binary")
-        if y_binary is None and target_info is not None:
-            y_binary = target_info.get("binary_target")
-        if y_binary is not None:
-            y_display       = y_binary
-            display_message = "Zero-inflated target detected. Using binary target for feature engineering."
-    else:
-        y_display = DATASTORE.get("y_aligned")
-        if y_display is None:
-            y_display = DATASTORE.get("y")
-        if y_display is not None:
-            display_message = "Regular target detected."
-
-    if y_display is None:
-        flash("Missing target data. Please go back and select a target column.", "error")
-        return redirect(url_for("select_target"))
-
-    zero_inflated_info = None
-    if task_type in ["zero_inflated_regression", "zero_inflated_classification"] and target_info:
-        zero_inflated_info = {
-            "zero_ratio":       target_info.get("zero_ratio", 0),
-            "non_zero_samples": target_info.get("non_zero_samples", 0),
-            "transformation":   target_info.get("transformation", "none")
+def _run_preprocessing(X, y, task):
+    try:
+        import automl.state as state
+        state.PROCESS_STATUS.update({"progress": 15, "stage": "running", "operation": "Profiling",
+                                     "message": "Profiling columns", "done": False, "error": None})
+        num, cat = E.column_types(X)
+        n_missing = int(X.isna().sum().sum())
+        state.PROCESS_STATUS.update({"progress": 55, "message": "Planning preprocessing"})
+        tr, te, stratified = E.make_split(X, y, task)
+        DATASTORE["split_info"] = (tr, te, stratified)
+        dropped = DATASTORE.get("dropped_columns", {})
+        original_cols = DATASTORE.get("cleaned_df").shape[1] - 1
+        DATASTORE["X_processed"] = X
+        DATASTORE["selected_features"] = list(X.columns)
+        DATASTORE["fe_summary"] = {
+            "features_before": original_cols, "features_after": X.shape[1],
+            "rows_before": DATASTORE["target_stats"]["total_rows"],
+            "rows_dropped": DATASTORE["target_stats"]["total_rows"] - len(X),
+            "numeric_imputation": f"Median imputation on {len(num)} numeric column(s)",
+            "categorical_imputation": f"Most-frequent imputation on {len(cat)} categorical column(s)",
+            "one_hot_encoding": "One-hot encoding (rare categories <1% grouped)" if cat else "No categorical columns",
+            "frequency_encoding": "Standard scaling for scale-sensitive models (linear, SVM, KNN)",
+            "final_features_count": X.shape[1], "n_numeric": len(num), "n_categorical": len(cat),
+            "n_missing_cells": n_missing, "dropped_columns": [{"column": c, "reason": r} for c, r in dropped.items()],
+            "notes": DATASTORE.get("prep_notes", []),
+            "split": {"train": len(tr), "test": len(te), "stratified": stratified},
         }
-
-    PROCESS_STATUS.update({
-        "progress": 0, "stage": "idle", "operation": "",
-        "message": "", "done": False, "error": None
-    })
-
-    return render_template(
-        "fe_auto.html",
-        task_type=task_type,
-        target_column=target_column,
-        x_shape=X_original.shape,
-        y_length=len(y_display),
-        zero_inflated_info=zero_inflated_info,
-        display_message=display_message,
-        has_data=True
-    )
+        DATASTORE["feature_engineering_summary"] = DATASTORE["fe_summary"]
+        state.PROCESS_STATUS.update({"progress": 100, "stage": "complete", "operation": "Completed",
+                                     "message": "Preprocessing plan ready", "done": True, "error": None})
+    except Exception as e:
+        logger.error("Preprocessing failed: %s", e, exc_info=True)
+        import automl.state as state
+        state.PROCESS_STATUS.update({"progress": 100, "stage": "error", "operation": "Failed",
+                                     "message": str(e), "done": True, "error": str(e)})
 
 
-@app.route('/fe_auto/start', methods=['POST'])
+@app.route("/fe_auto/start", methods=["POST"])
 def fe_auto_start():
-    """Start feature engineering with proper y value."""
-    global PROCESS_STATUS
-
-    if PROCESS_STATUS.get("stage") in ["running", "complete"]:
-        return jsonify({"status": "ignored", "message": "Already running or completed"})
-
-    X_original  = DATASTORE.get("X_original")
-    task_type   = DATASTORE.get("task_type")
-    target_info = DATASTORE.get("target_info")
-
-    logger.info("FE_AUTO_START: task_type=%s, target_info_exists=%s", task_type, target_info is not None)
-
-    if task_type in ["zero_inflated_regression", "zero_inflated_classification"]:
-        y = DATASTORE.get("y_binary")
-        if y is None and target_info is not None:
-            y = target_info.get("binary_target")
-    else:
-        y = DATASTORE.get("y_aligned")
-        if y is None:
-            y = DATASTORE.get("y")
-
-    if X_original is None or y is None:
-        logger.error("Missing data — X_original=%s, y=%s, task_type=%s, DATASTORE keys=%s",
-                     X_original is not None, y is not None, task_type, list(DATASTORE.keys()))
-        return jsonify({
-            "status":  "error",
-            "message": "Missing data. Please go back and select a target column first."
-        }), 400
-
-    PROCESS_STATUS = {
-        "progress": 0, "stage": "running", "operation": "Starting",
-        "message": "Starting feature engineering", "done": False, "error": None
-    }
-
-    logger.info("Starting feature engineering — X shape: %s, y length: %d", X_original.shape, len(y))
-
-    threading.Thread(
-        target=run_feature_engineering_async,
-        args=(X_original, y, task_type),
-        daemon=True
-    ).start()
-
-    return jsonify({"status": "started", "message": "Feature engineering started"})
-
-
-@app.route("/feature_selection", methods=["GET", "POST"])
-def feature_selection():
-    X_processed = DATASTORE.get("X_processed")
-    y_aligned   = DATASTORE.get("y_aligned")
-    task_type   = DATASTORE.get("task_type")
-
-    if X_processed is None or y_aligned is None:
-        return redirect(url_for("fe_auto"))
-
-    if request.method == "POST":
-        selection_method = request.form.get("selection_method", "auto")
-        n_features_raw   = request.form.get("n_features", "20")
-        generate_viz     = request.form.get("generate_viz", "no") == "yes"
-
-        try:
-            n_features = int(n_features_raw) if n_features_raw.isdigit() else 'auto'
-        except Exception:
-            n_features = 'auto'
-
-        selected_features, feature_scores, method_used, importance_img = intelligent_feature_selection(
-            X_processed, y_aligned, task_type, n_features
-        )
-
-        DATASTORE["feature_importance_img"] = importance_img if generate_viz else None
-        DATASTORE.update({
-            "selected_features": selected_features,
-            "feature_scores":    feature_scores,
-            "selection_method":  method_used,
-            "generate_viz":      generate_viz
-        })
-
-        return redirect(url_for("model_training_ui"))
-
-    feature_stats = []
-    for col in X_processed.columns:
-        if is_numeric_dtype(X_processed[col]):
-            corr = np.corrcoef(X_processed[col].fillna(0), y_aligned)[0, 1]
-            feature_stats.append({
-                "name": col,
-                "type": "numeric",
-                "correlation_with_target": f"{corr:.3f}" if not np.isnan(corr) else "N/A"
-            })
-        else:
-            feature_stats.append({"name": col, "type": "other", "correlation_with_target": "N/A"})
-
-    total_features = len(X_processed.columns)
-
-    return render_template(
-        "feature_selection.html",
-        total_features=total_features,
-        default_n_features=total_features,
-        feature_stats=feature_stats[:20],
-        task_type=task_type,
-        has_data=True
-    )
-
-
-@app.route("/model_training", methods=["GET"])
-def model_training_ui():
-    if DATASTORE.get("X_processed") is None:
-        return redirect(url_for("feature_selection"))
-
-    task_type         = DATASTORE.get("task_type", "unknown")
-    selected_features = DATASTORE.get("selected_features", [])
-    X_processed       = DATASTORE.get("X_processed")
-
-    if X_processed is not None and not selected_features:
-        selected_features             = list(X_processed.columns)
-        DATASTORE["selected_features"] = selected_features
-
-    n_features           = len(selected_features)
-    feature_importance_img = DATASTORE.get("feature_importance_img")
-    generate_viz         = DATASTORE.get("generate_viz", False)
-
-    if task_type == "regression" and not feature_importance_img and generate_viz:
-        try:
-            y_aligned    = DATASTORE.get("y_aligned")
-            numeric_cols = X_processed.select_dtypes(include=[np.number]).columns if X_processed is not None else []
-
-            if X_processed is not None and y_aligned is not None and len(numeric_cols) > 0:
-                correlations = {}
-                for col in numeric_cols[:15]:
-                    try:
-                        corr = X_processed[col].corr(y_aligned)
-                        if not np.isnan(corr):
-                            correlations[col] = abs(corr)
-                    except Exception:
-                        pass
-
-                if correlations:
-                    top_features = sorted(correlations.items(), key=lambda x: x[1], reverse=True)[:10]
-                    fig, ax      = plt.subplots(figsize=(8, 4))
-                    labels       = [f[:20] + "..." if len(f) > 20 else f for f, _ in top_features]
-                    scores       = [s for _, s in top_features]
-                    y_pos        = np.arange(len(labels))
-
-                    ax.barh(y_pos, scores)
-                    ax.set_yticks(y_pos)
-                    ax.set_yticklabels(labels)
-                    ax.invert_yaxis()
-                    ax.set_xlabel("Correlation (absolute)")
-                    ax.set_title("Top Feature Correlations with Target")
-                    plt.tight_layout()
-
-                    buf = io.BytesIO()
-                    plt.savefig(buf, format="png", dpi=80)
-                    plt.close(fig)
-                    buf.seek(0)
-                    feature_importance_img = base64.b64encode(buf.read()).decode("utf-8")
-                    DATASTORE["feature_importance_img"] = feature_importance_img
-
-        except Exception as e:
-            logger.warning("Quick visualization failed: %s", e)
-            feature_importance_img = None
-
-    is_zero_inflated = task_type in ["zero_inflated_regression", "zero_inflated_classification"]
-
-    return render_template(
-        "model_training.html",
-        task_type=task_type,
-        n_features=n_features,
-        feature_importance_img=feature_importance_img,
-        model_registry=MODEL_REGISTRY,
-        selected_features=selected_features,
-        is_zero_inflated=is_zero_inflated,
-        target_info=DATASTORE.get("target_info", {}),
-        datetime=datetime,
-        now=datetime.now,
-        format_number_filter=format_number_filter
-    )
-
-
-@app.route("/train_model", methods=["POST"])
-def model_training():
-    """Start model training with proper handling for zero-inflated."""
-    if TRAINING_STATUS.get("running"):
-        return jsonify({
-            "started": False,
-            "error":   "Training already in progress. Please wait or reset."
-        }), 409
-
-    X         = DATASTORE.get("X_processed")
-    task_type = DATASTORE.get("task_type")
-    target_info = DATASTORE.get("target_info")
-
-    logger.info("MODEL_TRAINING: task_type=%s, X_shape=%s", task_type, X.shape if X is not None else None)
-
-    if X is None:
-        logger.error("X_processed not found. DATASTORE keys: %s", list(DATASTORE.keys()))
-        return jsonify({"error": "Feature data not found. Please run feature engineering first."}), 400
-
-    form_data = request.form.to_dict(flat=False)
-    form_dict = process_form_data(form_data)
-
-    models = form_dict.get('models', [])
-    logger.info("Training config — mode: %s, tuning: %s, models: %d",
-                form_dict.get('model_mode', 'auto'),
-                form_dict.get('tuning_mode', 'auto'),
-                len(models))
-
-    if form_dict.get('model_mode') == 'manual' and not models:
-        return jsonify({"error": "Please select at least one model for manual mode"}), 400
-
-    param_dict = {}
-    for key, value in form_dict.items():
-        if '__' in key:
-            parts = key.split('__')
-            if len(parts) >= 3:
-                new_key = f"{parts[0]}__{parts[2]}" if parts[1] == 'model' else '__'.join(parts[:2])
-                param_dict[new_key] = value
-
-    form_dict.update(param_dict)
-
-    y = None
-    if task_type in ["zero_inflated_regression", "zero_inflated_classification"]:
-        if target_info is None:
-            y_binary = DATASTORE.get("y_binary")
-            if y_binary is not None:
-                target_info = {
-                    "type":                         task_type,
-                    "binary_target":                y_binary,
-                    "zero_ratio":                   (y_binary == 0).mean() if hasattr(y_binary, 'mean') else 0.5,
-                    "non_zero_samples":             int(y_binary.sum()) if hasattr(y_binary, 'sum') else 0,
-                    "regression_target":            DATASTORE.get("y_regression"),
-                    "regression_target_transformed": DATASTORE.get("y_regression_transformed")
-                }
-            else:
-                return jsonify({"error": "Cannot train zero-inflated model: missing target data"}), 400
-        y = target_info
-    else:
-        y = DATASTORE.get("y_aligned")
-        if y is None:
-            y = DATASTORE.get("y")
-
-    if y is None:
-        return jsonify({"error": "Target data not found"}), 400
-
-    selected_features = DATASTORE.get("selected_features", list(X.columns))
-
-    TRAINING_STATUS.update({
-        "running":       True,
-        "done":          False,
-        "current_model": None,
-        "model_index":   0,
-        "total_models":  0,
-        "message":       "Starting training...",
-        "started_at":    time.time(),
-        "error":         None
-    })
-
-    global CURRENT_FORM_DATA
-    CURRENT_FORM_DATA = form_dict
-
-    try:
-        threading.Thread(
-            target=run_training,
-            args=(X, y, task_type, selected_features, form_dict),
-            daemon=True
-        ).start()
-
-        logger.info("Training thread started — X: %s, task: %s, features: %d",
-                    X.shape, task_type, len(selected_features))
-
-        return jsonify({
-            "started":         True,
-            "message":         "Training started successfully",
-            "selected_models": len(models),
-            "is_zero_inflated": task_type in ["zero_inflated_regression", "zero_inflated_classification"]
-        }), 202
-
-    except Exception as e:
-        logger.error("Error starting training thread: %s", e, exc_info=True)
-        TRAINING_STATUS.update({
-            "running": False, "done": True,
-            "message": f"Failed to start training: {str(e)}", "error": str(e)
-        })
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route("/results")
-def results():
-    """Display training results."""
-    if not TRAINING_STATUS.get("done"):
-        flash("Training not complete yet. Please wait.", "warning")
-        return redirect(url_for("model_training_ui"))
-
-    results_data = DATASTORE.get("training_results")
-    if not results_data:
-        flash("No training results found. Please train models first.", "error")
-        return redirect(url_for("model_training_ui"))
-
-    task_type              = DATASTORE.get("task_type", "")
-    feature_importance_img = DATASTORE.get("feature_importance_img")
-    selected_features      = DATASTORE.get("selected_features", [])
-    is_zero_inflated       = isinstance(results_data, dict) and results_data.get("type") == "zero_inflated"
-
-    model_comparison = format_model_comparison_for_display(results_data)
-
-    best_model_key     = None
-    best_model_name    = None
-    best_model_metrics = {}
-
-    if results_data.get("best_model"):
-        best_model_key     = results_data["best_model"].get("key")
-        best_model_name    = results_data["best_model"].get("name", "Unknown")
-        best_model_metrics = results_data["best_model"].get("metrics", {})
-
-    zero_inflated_display = format_zero_inflated_results(results_data) if is_zero_inflated else None
-
-    processed_data_available = (DATASTORE.get("X_processed") is not None and
-                                 DATASTORE.get("y_aligned") is not None)
-
-    return render_template(
-        'results.html',
-        results=results_data,
-        model_comparison=model_comparison,
-        best_model_key=best_model_key,
-        best_model_name=best_model_name,
-        best_model_metrics=best_model_metrics,
-        feature_importance_img=feature_importance_img,
-        processed_data_available=processed_data_available,
-        report_available=True,
-        model_available=DATASTORE.get("best_model") is not None,
-        task_type=task_type,
-        selected_features=selected_features,
-        is_zero_inflated=is_zero_inflated,
-        zero_inflated_display=zero_inflated_display
-    )
-
-
-@app.route("/report")
-def report_ui():
-    training_results = DATASTORE.get("training_results")
-    if training_results is None:
-        return redirect(url_for("results"))
-
-    report_data = {
-        "dataset_info": {
-            "original_shape":  DATASTORE["original_df"].shape if "original_df" in DATASTORE else "N/A",
-            "processed_shape": DATASTORE["X_processed"].shape if "X_processed" in DATASTORE else "N/A"
-        },
-        "target_info": {
-            "column":    DATASTORE.get("target_column"),
-            "task_type": DATASTORE.get("task_type")
-        },
-        "feature_engineering": {
-            "selected_features": DATASTORE.get("selected_features", []),
-            "selection_method":  DATASTORE.get("selection_method", "N/A")
-        },
-        "model_results": training_results
-    }
-
-    return render_template("report.html", report=report_data)
-
-
-@app.route("/download_processed_data")
-def download_processed_data():
-    """Download processed data as CSV."""
-    try:
-        X_processed = DATASTORE.get("X_processed")
-        y_aligned   = DATASTORE.get("y_aligned")
-
-        if X_processed is None or y_aligned is None:
-            flash("No processed data available for download", "warning")
-            return redirect(url_for('results'))
-
-        df_processed = X_processed.copy()
-        target_col   = DATASTORE.get("target_column")
-        if target_col:
-            df_processed[target_col] = y_aligned
-
-        metadata_cols = [col for col in df_processed.columns if col.startswith('_')]
-        if metadata_cols:
-            df_processed = df_processed.drop(columns=metadata_cols)
-
-        comment_cols = [col for col in df_processed.columns if '#' in col or 'comment' in col.lower()]
-        if comment_cols:
-            df_processed = df_processed.drop(columns=comment_cols)
-
-        df_processed.columns = [
-            str(col).replace('#', '').replace('_processed', '').strip()
-            for col in df_processed.columns
-        ]
-
-        output = io.StringIO()
-        df_processed.to_csv(output, index=False)
-        output.seek(0)
-
-        filename = f"processed_data_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        return Response(
-            output.getvalue(),
-            mimetype="text/csv",
-            headers={"Content-Disposition": f"attachment;filename={filename}"}
-        )
-
-    except Exception as e:
-        logger.error("Error in download_processed_data: %s", e)
-        flash(f"Error downloading processed data: {str(e)[:100]}", "danger")
-        return redirect(url_for('results'))
-
-
-@app.route("/download_report")
-def download_report():
-    """Download training report as JSON."""
-    try:
-        results = DATASTORE.get("training_results")
-        if not results:
-            flash("No training results available", "warning")
-            return redirect(url_for('results'))
-
-        fe_summary  = DATASTORE.get("feature_engineering_summary", {})
-        report      = generate_comprehensive_report(results, fe_summary)
-        report_json = json.dumps(report, indent=2, default=str)
-
-        filename = f"automl_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-        return Response(
-            report_json,
-            mimetype="application/json",
-            headers={"Content-Disposition": f"attachment;filename={filename}"}
-        )
-
-    except Exception as e:
-        logger.error("Error in download_report: %s", e)
-        flash(f"Error generating report: {str(e)[:100]}", "danger")
-        return redirect(url_for('results'))
-
-
-@app.route("/download_model")
-def download_model():
-    """Download the best trained model as a pickle file."""
-    best_pipeline = DATASTORE.get("best_model")
-
-    if best_pipeline is None:
-        flash("No trained model available for download")
-        return redirect(url_for("results"))
-
-    try:
-        training_results = DATASTORE.get("training_results", {})
-
-        if training_results.get("type") == "zero_inflated":
-            stage2           = training_results.get("stage2_regression", {})
-            best_model_name  = stage2.get("best_model", {}).get("name", "best_model") if stage2 else "best_model"
-        else:
-            best_model_name  = training_results.get("best_model", {}).get("name", "best_model")
-
-        filename = best_model_name.lower().replace(" ", "_").replace("/", "_") + ".pkl"
-
-        buf = io.BytesIO()
-        joblib.dump(best_pipeline, buf)
-        buf.seek(0)
-
-        return send_file(buf, as_attachment=True, download_name=filename,
-                         mimetype="application/octet-stream")
-
-    except Exception as e:
-        flash(f"Error downloading model: {str(e)}")
-        return redirect(url_for("results"))
-
-
-@app.route("/api/models/<task_group>")
-def get_available_models(task_group):
-    """Get available models for a specific task group."""
-    normalized_group = None
-    if "classification" in task_group.lower():
-        normalized_group = "classification"
-    elif "regression" in task_group.lower():
-        normalized_group = "regression"
-
-    if normalized_group not in MODEL_REGISTRY:
-        return jsonify({
-            "success": False,
-            "error":   f"Invalid task group: {task_group}. Available: {list(MODEL_REGISTRY.keys())}"
-        }), 400
-
-    is_zero_inflated = "zero_inflated" in task_group.lower()
-    models_info      = []
-
-    if is_zero_inflated:
-        for model_key, cfg in MODEL_REGISTRY.get("classification", {}).items():
-            models_info.append({
-                "key": model_key, "label": cfg["label"], "task": "classification",
-                "description": "Classification model for zero detection",
-                "param_count": len(cfg.get("params", {})),
-                "stage": "stage1", "stage_name": "Zero Detection",
-                "params": cfg.get("params", {})
-            })
-        for model_key, cfg in MODEL_REGISTRY.get("regression", {}).items():
-            models_info.append({
-                "key": model_key, "label": cfg["label"], "task": "regression",
-                "description": "Regression model for value prediction",
-                "param_count": len(cfg.get("params", {})),
-                "stage": "stage2", "stage_name": "Value Prediction",
-                "params": cfg.get("params", {})
-            })
-    else:
-        for model_key, cfg in MODEL_REGISTRY[normalized_group].items():
-            models_info.append({
-                "key": model_key, "label": cfg["label"], "task": normalized_group,
-                "description": f"Sklearn {cfg['label']} model",
-                "param_count": len(cfg.get("params", {})),
-                "stage": "single", "stage_name": "Single Stage",
-                "params": cfg.get("params", {})
-            })
-
-    return jsonify({
-        "success":          True,
-        "models":           models_info,
-        "task_group":       task_group,
-        "is_zero_inflated": is_zero_inflated
-    })
-
-
-@app.route("/api/model_params/<task_type>/<model_key>")
-def api_model_parameters(task_type, model_key):
-    """Get all parameters for a specific model, formatted for UI controls."""
-    try:
-        model_info    = None
-        found_in_task = None
-
-        for task_group in MODEL_REGISTRY:
-            if model_key in MODEL_REGISTRY[task_group]:
-                model_info    = MODEL_REGISTRY[task_group][model_key]
-                found_in_task = task_group
-                break
-
-        if not model_info:
-            return jsonify(success=False, error=f"Model {model_key} not found"), 404
-
-        raw_params        = model_info.get("params", {})
-        normalized_params = normalize_params(model_key, raw_params)
-        formatted_params  = []
-
-        for param_info in normalized_params:
-            param_name  = param_info["name"]
-            simple_name = param_name.replace("model__", "")
-
-            param_info.update({
-                "simple_name":  simple_name,
-                "display_name": " ".join(w.capitalize() for w in simple_name.split("_")),
-                "description":  f"Parameter: {simple_name}"
-            })
-
-            if simple_name in ["copy_X", "fit_intercept", "positive", "bootstrap", "shrinking", "probability"]:
-                param_info["type"] = "bool"
-                param_info.setdefault("options", [True, False])
-                param_info.setdefault("default", True if simple_name in ["fit_intercept", "copy_X"] else False)
-
-            for num_type in ["int", "float"]:
-                if param_info["type"] == num_type:
-                    cast = int if num_type == "int" else float
-                    for k in ["min", "max", "step", "default"]:
-                        if k in param_info and param_info[k] is not None:
-                            try:
-                                param_info[k] = cast(param_info[k])
-                            except Exception:
-                                pass
-
-            formatted_params.append(param_info)
-
-        return jsonify({
-            "success":      True,
-            "model_key":    model_key,
-            "model_label":  model_info.get("label", model_key),
-            "task_type":    found_in_task,
-            "parameters":   formatted_params,
-            "total_params": len(formatted_params)
-        })
-
-    except Exception as e:
-        logger.error("ERROR in api_model_parameters: %s", e, exc_info=True)
-        return jsonify(success=False, error=str(e)), 500
-
-
-@app.route("/api/stop_training", methods=["POST"])
-def stop_training():
-    """Stop ongoing training."""
-    global TRAINING_STATUS
-    TRAINING_STATUS.update({
-        "running": False, "done": True,
-        "message": "Training stopped by user", "error": "Stopped by user"
-    })
-    return jsonify({"success": True, "message": "Training stopped"})
-
-
-@app.route("/api/cancel_training", methods=["POST"])
-def cancel_training():
-    """Cancel ongoing training."""
-    global TRAINING_STATUS
-    TRAINING_STATUS.update({
-        "running": False, "done": True,
-        "message": "Training cancelled by user", "error": "Cancelled by user"
-    })
-    return jsonify({"success": True, "message": "Training cancelled"})
-
-
-@app.route("/api/training_status")
-def training_status():
-    """Get current training status with detailed information."""
-    try:
-        status = TRAINING_STATUS.copy()
-
-        if DATASTORE.get("training_results"):
-            results   = DATASTORE["training_results"]
-            task_type = DATASTORE.get("task_type", "")
-
-            if task_type in ["zero_inflated_regression", "zero_inflated_classification"]:
-                if isinstance(results, dict) and results.get("type") == "zero_inflated":
-                    stage1_done = results.get("stage1_classification") is not None
-                    stage2_done = results.get("stage2_regression") is not None
-
-                    if not stage1_done:
-                        status["current_stage"] = "classification"
-                        status["stage_progress"] = {
-                            "classification": {
-                                "percentage":            status.get("progress", 0) * 100,
-                                "status":                "running" if status.get("running") else "pending",
-                                "message":               status.get("message", "Starting zero detection"),
-                                "current_model":         status.get("current_model"),
-                                "current_model_info":    f"Training {get_model_display_name(status.get('current_model', ''))}",
-                                "current_model_progress": status.get("progress", 0),
-                                "completed":             status.get("model_index", 0),
-                                "total":                 status.get("total_models", 0)
-                            }
-                        }
-                    elif stage1_done and not stage2_done:
-                        status["current_stage"] = "regression"
-                        status["stage_progress"] = {
-                            "regression": {
-                                "percentage":            status.get("progress", 0) * 100,
-                                "status":                "running" if status.get("running") else "pending",
-                                "message":               status.get("message", "Starting value prediction"),
-                                "current_model":         status.get("current_model"),
-                                "current_model_info":    f"Training {get_model_display_name(status.get('current_model', ''))}",
-                                "current_model_progress": status.get("progress", 0),
-                                "completed":             status.get("model_index", 0),
-                                "total":                 status.get("total_models", 0)
-                            }
-                        }
-                    else:
-                        status["current_stage"] = "completed"
-                        status["stage_progress"] = {
-                            "classification": {"percentage": 100, "status": "completed"},
-                            "regression":     {"percentage": 100, "status": "completed"}
-                        }
-
-        if status.get("current_model"):
-            model_key = status["current_model"]
-            status["current_model_info"] = f"Training {get_model_display_name(model_key)}"
-            if status.get("model_index") and status.get("total_models"):
-                status["current_model_progress"] = status["model_index"] / status["total_models"]
-
-        for key, value in status.items():
-            if isinstance(value, (np.integer, np.floating)):
-                status[key] = float(value)
-            elif isinstance(value, np.ndarray):
-                status[key] = value.tolist()
-            elif isinstance(value, pd.Timestamp):
-                status[key] = value.isoformat()
-
-        return jsonify(status)
-
-    except Exception as e:
-        logger.error("Error getting training status: %s", e)
-        return jsonify({"running": False, "done": False, "error": str(e), "message": "Error getting status"})
-
-
-@app.route("/api/processing_status")
-def processing_status():
-    import state
-    return jsonify(state.PROCESS_STATUS)
+    import automl.state as state
+    X, y = DATASTORE.get("X_original"), DATASTORE.get("y_aligned")
+    if X is None or y is None:
+        return jsonify({"status": "error", "message": "Select a target column first."}), 400
+    state.PROCESS_STATUS.update({"progress": 0, "stage": "running", "operation": "Starting",
+                                 "message": "Starting", "done": False, "error": None})
+    threading.Thread(target=_run_preprocessing, args=(X, y, DATASTORE["task_type"]), daemon=True).start()
+    return jsonify({"status": "started", "message": "Preprocessing started"})
 
 
 @app.route("/api/fe_progress")
 def api_fe_progress():
-    """API endpoint for feature engineering progress."""
-    feature_metadata = DATASTORE.get("feature_metadata", {})
-    processing_steps = feature_metadata.get("processing_steps", [])
-    total_steps      = 8
-    completed_steps  = len([s for s in processing_steps if s.get("status") == "completed"])
-    progress         = min(100, int((completed_steps / total_steps) * 100)) if total_steps > 0 else 0
+    return jsonify({"progress": 100 if DATASTORE.get("X_processed") is not None else 0,
+                    "is_complete": DATASTORE.get("X_processed") is not None})
 
-    return jsonify({
-        "progress":        progress,
-        "completed_steps": completed_steps,
-        "total_steps":     total_steps,
-        "steps":           processing_steps,
-        "is_complete":     DATASTORE.get("X_processed") is not None
-    })
+
+@app.route("/api/fe_summary")
+def fe_summary():
+    summary = DATASTORE.get("fe_summary")
+    return jsonify({"ready": True, **_jsonable(summary)} if summary else {"ready": False})
+
+
+@app.route("/api/processing_status")
+def processing_status():
+    import automl.state as state
+    return jsonify(state.PROCESS_STATUS)
+
+
+@app.route("/feature_selection", methods=["GET", "POST"])
+def feature_selection():
+    X, y = DATASTORE.get("X_processed"), DATASTORE.get("y_aligned")
+    task = DATASTORE.get("task_type")
+    if X is None or y is None:
+        return redirect(url_for("fe_auto"))
+    tr = DATASTORE["split_info"][0]
+    Xr, yr = X.reset_index(drop=True), y.reset_index(drop=True)
+
+    if "feature_scores" not in DATASTORE:
+        try:
+            DATASTORE["feature_scores"] = E.score_features(Xr, yr, task, tr)   # TRAIN rows only
+        except Exception as e:
+            logger.warning("Feature scoring failed: %s", e)
+            DATASTORE["feature_scores"] = {c: 0.0 for c in X.columns}
+    scores = DATASTORE["feature_scores"]
+
+    if request.method == "POST":
+        method = request.form.get("selection_method", "auto")
+        total = X.shape[1]
+        n = total
+        if method == "manual":
+            try:
+                n = max(1, min(total, int(request.form.get("n_features", total))))
+            except ValueError:
+                n = total
+        ranked = sorted(X.columns, key=lambda c: scores.get(c, 0), reverse=True)
+        DATASTORE["selected_features"] = [c for c in X.columns if c in set(ranked[:n])]
+        DATASTORE["selection_method"] = f"mutual information on training rows (top {n} of {total})" \
+            if n < total else "all features kept (selection happens inside CV-safe pipelines)"
+        return redirect(url_for("model_training_ui"))
+
+    max_score = max(scores.values()) if scores else 1.0
+    feature_stats = [{"name": c, "type": "numeric" if is_numeric_dtype(X[c]) else "categorical",
+                      "relevance": scores.get(c, 0.0),
+                      "relevance_pct": int(100 * scores.get(c, 0.0) / max_score) if max_score > 0 else 0}
+                     for c in sorted(X.columns, key=lambda c: scores.get(c, 0), reverse=True)]
+    total = X.shape[1]
+    return render_template("feature_selection.html", total_features=total, default_n_features=total,
+                           feature_stats=feature_stats[:30], task_type=task, has_data=True)
+
+
+# ---------------------------------------------------------------------------
+# Model training
+# ---------------------------------------------------------------------------
+@app.route("/model_training", methods=["GET"])
+def model_training_ui():
+    if DATASTORE.get("X_processed") is None:
+        return redirect(url_for("feature_selection"))
+    task = DATASTORE.get("task_type", "regression")
+    feats = DATASTORE.get("selected_features") or list(DATASTORE["X_processed"].columns)
+    split = DATASTORE.get("split_info")
+    return render_template(
+        "model_training.html", task_type=task, n_features=len(feats),
+        n_train=len(split[0]) if split else 0, n_test=len(split[1]) if split else 0,
+        models=[{"key": k, "label": v["label"]} for k, v in MODEL_REGISTRY[task].items()],
+        target_column=DATASTORE.get("target_column"))
+
+
+@app.route("/api/models/<task_group>")
+def get_available_models(task_group):
+    g = "classification" if "classification" in task_group.lower() else \
+        "regression" if "regression" in task_group.lower() else None
+    if g not in MODEL_REGISTRY:
+        return jsonify(success=False, error=f"Invalid task group: {task_group}"), 400
+    return jsonify(success=True, task_group=g, models=[
+        {"key": k, "label": v["label"], "param_count": len(E.param_specs(g, k))}
+        for k, v in MODEL_REGISTRY[g].items()])
+
+
+@app.route("/api/model_params/<task_type>/<model_key>")
+def api_model_parameters(task_type, model_key):
+    g = "classification" if "classification" in task_type else "regression"
+    if model_key not in MODEL_REGISTRY[g]:
+        return jsonify(success=False, error=f"Model {model_key} not found"), 404
+    return jsonify(success=True, model_key=model_key, model_label=MODEL_REGISTRY[g][model_key]["label"],
+                   parameters=_jsonable(E.param_specs(g, model_key)))
+
+
+def _train_worker(X, y, task, keys, mode, tuning, manual, split):
+    try:
+        def prog(key, i, total, msg):
+            TRAINING_STATUS.update({"current_model": key, "model_index": min(i + 1, total),
+                                    "completed_models": i, "total_models": total,
+                                    "progress": i / max(1, total), "message": msg})
+
+        results, fitted, split_out = E.run_experiment(
+            X, y, task, keys, mode, tuning, manual, progress=prog,
+            should_cancel=lambda: TRAINING_STATUS.get("cancel", False), split=split)
+        results["target"] = DATASTORE.get("target_column")
+        results["finished_at"] = datetime.now().isoformat(timespec="seconds")
+        DATASTORE.update({"training_results": results, "fitted_models": fitted,
+                          "best_model": fitted[results["best_key"]]})
+        TRAINING_STATUS.update({"running": False, "done": True, "error": None, "progress": 1.0,
+                                "message": "Training completed"})
+    except E.Cancelled:
+        TRAINING_STATUS.update({"running": False, "done": True, "error": "Cancelled by user",
+                                "message": "Training cancelled"})
+    except Exception as e:
+        logger.error("Training failed: %s", e, exc_info=True)
+        TRAINING_STATUS.update({"running": False, "done": True, "error": str(e),
+                                "message": f"Training failed: {e}"[:300]})
+
+
+@app.route("/train_model", methods=["POST"])
+def model_training():
+    if TRAINING_STATUS.get("running"):
+        return jsonify({"started": False, "error": "Training already in progress."}), 409
+    X, y = DATASTORE.get("X_processed"), DATASTORE.get("y_aligned")
+    task = DATASTORE.get("task_type")
+    if X is None or y is None:
+        return jsonify({"error": "Run preprocessing first."}), 400
+
+    cfg = request.get_json(silent=True) or {}
+    mode = cfg.get("model_mode", "auto")
+    tuning = "auto" if mode == "auto" else cfg.get("tuning_mode", "auto")
+    manual = cfg.get("params", {}) or {}
+    keys = E.default_models(task) if mode == "auto" else list(cfg.get("models", []))
+    keys = [k for k in dict.fromkeys(keys) if k in MODEL_REGISTRY[task]]
+    if not keys:
+        return jsonify({"error": "Select at least one model."}), 400
+
+    # fail fast on bad manual parameters, before any training starts
+    if tuning == "manual":
+        try:
+            for k in keys:
+                E.parse_manual_params(task, k, manual.get(k, {}))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+    feats = [c for c in DATASTORE.get("selected_features", list(X.columns)) if c in X.columns]
+    Xs = X[feats].reset_index(drop=True)
+    ys = y.reset_index(drop=True)
+    split = DATASTORE.get("split_info")
+    TRAINING_STATUS.update({"running": True, "done": False, "cancel": False, "error": None,
+                            "current_model": None, "model_index": 0, "completed_models": 0,
+                            "total_models": len(keys), "progress": 0, "started_at": time.time(),
+                            "message": "Starting training..."})
+    DATASTORE.pop("training_results", None)
+    DATASTORE["train_config"] = {"mode": mode, "tuning": tuning, "models": keys,
+                                 "params": {k: manual.get(k, {}) for k in keys}}
+    threading.Thread(target=_train_worker, args=(Xs, ys, task, keys, mode, tuning, manual, split),
+                     daemon=True).start()
+    return jsonify({"started": True, "selected_models": len(keys), "tuning": tuning}), 202
+
+
+@app.route("/api/stop_training", methods=["POST"])
+@app.route("/api/cancel_training", methods=["POST"])
+def stop_training():
+    if TRAINING_STATUS.get("running"):
+        TRAINING_STATUS.update({"cancel": True, "message": "Cancelling after the current model finishes..."})
+    return jsonify({"success": True})
+
+
+@app.route("/api/training_status")
+def training_status():
+    s = {k: v for k, v in TRAINING_STATUS.items()}
+    s["has_results"] = DATASTORE.get("training_results") is not None
+    return jsonify(_jsonable(s))
+
+
+# ---------------------------------------------------------------------------
+# Results / comparison / report / downloads
+# ---------------------------------------------------------------------------
+def _need_results():
+    res = DATASTORE.get("training_results")
+    if not res:
+        flash("No training results yet. Train models first.", "error")
+        return None
+    return res
+
+
+@app.route("/results")
+def results():
+    res = _need_results()
+    if res is None:
+        return redirect(url_for("model_training_ui"))
+    best = next(m for m in res["models"] if m["key"] == res["best_key"])
+    return render_template("results.html", results=res, best=best, task_type=res["task"],
+                           results_json=_jsonable(res))
+
+
+@app.route("/model_comparison")
+def model_comparison_ui():
+    res = _need_results()
+    if res is None:
+        return redirect(url_for("model_training_ui"))
+    return render_template("model_comparison.html", results=res, task_type=res["task"],
+                           results_json=_jsonable(res))
+
+
+@app.route("/report")
+def report_ui():
+    res = _need_results()
+    if res is None:
+        return redirect(url_for("model_training_ui"))
+    return render_template("report.html", results=res, task_type=res["task"],
+                           summary=DATASTORE.get("fe_summary") or {},
+                           config=DATASTORE.get("train_config") or {},
+                           target=DATASTORE.get("target_column"),
+                           selection=DATASTORE.get("selection_method", "all features"))
+
+
+@app.route("/download_report")
+def download_report():
+    res = _need_results()
+    if res is None:
+        return redirect(url_for("results"))
+    payload = {"target": DATASTORE.get("target_column"), "preprocessing": DATASTORE.get("fe_summary"),
+               "config": DATASTORE.get("train_config"), "results": res}
+    return Response(json.dumps(_jsonable(payload), indent=2, default=str), mimetype="application/json",
+                    headers={"Content-Disposition": f"attachment;filename=automl_report_{datetime.now():%Y%m%d_%H%M%S}.json"})
+
+
+@app.route("/download_model")
+def download_model():
+    res = DATASTORE.get("training_results")
+    key = request.args.get("model") or (res or {}).get("best_key")
+    pipe = (DATASTORE.get("fitted_models") or {}).get(key)
+    if pipe is None:
+        flash("No trained model available for download.", "error")
+        return redirect(url_for("results"))
+    buf = io.BytesIO()
+    joblib.dump({"pipeline": pipe, "features": res["features"], "task": res["task"],
+                 "target": DATASTORE.get("target_column")}, buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name=f"{key}_pipeline.joblib",
+                     mimetype="application/octet-stream")
+
+
+@app.route("/download_script")
+def download_script():
+    res = _need_results()
+    if res is None:
+        return redirect(url_for("results"))
+    key = request.args.get("model") or res["best_key"]
+    m = next(m for m in res["models"] if m["key"] == key)
+    script = E.reproduce_script(res["task"], key, m.get("params", {}), res["features"],
+                                DATASTORE.get("target_column"), res["split"], {}, res,
+                                best_test=round(m.get("test_score", float("nan")), 4))
+    return Response(script, mimetype="text/x-python",
+                    headers={"Content-Disposition": f"attachment;filename=reproduce_{key}.py"})
+
+
+@app.route("/download_processed_data")
+def download_processed_data():
+    X, y = DATASTORE.get("X_processed"), DATASTORE.get("y_aligned")
+    if X is None or y is None:
+        flash("No prepared data available.", "warning")
+        return redirect(url_for("results"))
+    df = X.copy()
+    df[DATASTORE.get("target_column") or "target"] = y
+    return Response(df.to_csv(index=False), mimetype="text/csv",
+                    headers={"Content-Disposition": f"attachment;filename=prepared_data_{datetime.now():%Y%m%d_%H%M%S}.csv"})
+
+
+# ---------------------------------------------------------------------------
+# AI assistant (Groq) -- streaming chat + auto pipeline configuration
+# ---------------------------------------------------------------------------
+def _ai_context(page=""):
+    ctx = AI.build_context(DATASTORE, DATASTORE.get("training_results"),
+                           DATASTORE.get("train_config"), DATASTORE.get("fe_summary"))
+    return ctx + (f"\nThe user is currently on the page: {page}" if page else "")
+
+
+@app.route("/api/ai/status")
+def ai_status():
+    return jsonify({"configured": AI.configured()})
+
+
+@app.route("/api/ai/chat", methods=["POST"])
+def ai_chat():
+    body = request.get_json(silent=True) or {}
+    msgs = [{"role": m["role"], "content": str(m["content"])[:4000]}
+            for m in body.get("messages", []) if m.get("role") in ("user", "assistant")]
+    if not msgs or msgs[-1]["role"] != "user":
+        return jsonify({"error": "No question provided."}), 400
+    context = _ai_context(str(body.get("page", ""))[:60])
+
+    def gen():
+        try:
+            for chunk in AI.stream_chat(msgs, context):
+                yield "data: " + json.dumps({"t": chunk}) + "\n\n"
+        except Exception as e:
+            logger.warning("AI chat failed: %s", e)
+            yield "data: " + json.dumps({"error": str(e)[:300]}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    return Response(gen(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.route("/api/ai/suggest_config", methods=["POST"])
+def ai_suggest_config():
+    task = DATASTORE.get("task_type")
+    if DATASTORE.get("X_processed") is None or not task:
+        return jsonify({"error": "Prepare your data first (target + preprocessing)."}), 400
+    specs = {k: [{"name": p["name"], "kind": p["kind"], "default": p["default"],
+                  "choices": p.get("choices")} for p in E.param_specs(task, k)]
+             for k in MODEL_REGISTRY[task]}
+    prompt = (
+        "Design the training configuration for this dataset. Reply with a JSON object with keys: "
+        '"reasoning" (3-6 short sentences: why these models and settings, mentioning dataset size, '
+        'feature types, class imbalance/missing values if relevant), "model_mode" ("auto" or "manual"), '
+        '"tuning_mode" ("auto" or "manual"), "models" (list of model keys, from the allowed list), '
+        '"params" (object: model_key -> {param: value}, only used when tuning_mode is "manual"; use only '
+        "the parameters listed below, and only values you are confident help). Prefer manual mode with 3-5 "
+        "well-chosen models and tuning_mode auto unless there is a strong reason for hand-set parameters. "
+        f"Task: {task}. Allowed models and their parameters: {json.dumps(specs, default=str)[:6000]}")
+    try:
+        out = AI.complete_json(prompt, _ai_context("model_training"))
+    except Exception as e:
+        return jsonify({"error": str(e)[:300]}), 502
+    keys = [k for k in dict.fromkeys(out.get("models") or []) if k in MODEL_REGISTRY[task]]
+    mode = out.get("model_mode") if out.get("model_mode") in ("auto", "manual") else "manual"
+    tuning = out.get("tuning_mode") if out.get("tuning_mode") in ("auto", "manual") else "auto"
+    if not keys:
+        mode, tuning = "auto", "auto"
+    params, dropped = {}, []
+    if mode == "manual" and tuning == "manual":
+        for k in keys:
+            good = {}
+            for name, val in (out.get("params", {}).get(k) or {}).items():
+                try:
+                    E.parse_manual_params(task, k, {name: val})
+                    good[name] = val
+                except ValueError:
+                    dropped.append(f"{k}.{name}")
+            params[k] = good
+    return jsonify({"reasoning": str(out.get("reasoning", ""))[:1500], "model_mode": mode,
+                    "tuning_mode": tuning, "models": keys, "params": _jsonable(params),
+                    "ignored_invalid": dropped})
+
+
+@app.route("/api/reset_progress", methods=["POST"])
+def reset_progress():
+    import automl.state as state
+    state.PROCESS_STATUS.update({"progress": 0, "stage": "starting", "operation": "", "message": "",
+                                 "done": False, "error": None})
+    return jsonify({"status": "reset"})
 
 
 @app.route("/api/column_stats/<column_name>")
@@ -1268,24 +792,6 @@ def column_stats(column_name):
             })
 
     return jsonify(stats)
-
-
-@app.route("/api/reset_progress", methods=["POST"])
-def reset_progress():
-    global PROCESS_STATUS
-    PROCESS_STATUS = {
-        "progress": 0, "stage": "starting", "operation": "",
-        "message": "", "done": False, "error": None
-    }
-    return jsonify({"status": "reset"})
-
-
-@app.route('/api/fe_summary')
-def fe_summary():
-    summary = DATASTORE.get("fe_summary")
-    if not summary:
-        return jsonify({"ready": False})
-    return jsonify({"ready": True, **summary})
 
 
 @app.route("/quick_clean", methods=["POST"])
@@ -1355,21 +861,8 @@ def progress_monitoring():
     return jsonify({"status": status})
 
 
-@app.route("/model_comparison")
-def model_comparison():
-    results = DATASTORE.get("training_results")
-    if results is None:
-        return redirect(url_for("model_training_ui"))
-
-    return render_template(
-        "model_comparison.html",
-        model_metrics=results.get("test_metrics", {}),
-        cv_scores=results.get("cv_scores", {}),
-        best_model=results.get("best_model", {}).get("name", ""),
-        feature_importance=results.get("feature_importance", {}),
-        metrics_list=(list(results.get("test_metrics", {}).values())[0].keys()
-                      if results.get("test_metrics") else [])
-    )
+# NOTE: The old duplicate /model_comparison route was removed.
+# The correct route is model_comparison_ui() defined above at line ~886.
 
 
 @app.route("/about")

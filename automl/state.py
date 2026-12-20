@@ -1,4 +1,4 @@
-from models_registry import MODEL_REGISTRY
+from .models_registry import MODEL_REGISTRY
 from flask import Flask, render_template, request, redirect, send_file, url_for, jsonify, flash, session, Response
 from pandas.api.types import is_numeric_dtype, is_string_dtype
 from datetime import datetime

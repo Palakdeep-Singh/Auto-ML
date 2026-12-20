@@ -1,420 +1,115 @@
 {% extends "base.html" %}
-
+{% block title %}Model Comparison · AutoML v1.0{% endblock %}
+{% block page_title %}Model Comparison{% endblock %}
+{% block head %}
+<style>
+.mc{max-width:1180px;margin:0 auto}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+.chartbox{position:relative;height:320px}
+.num{font-family:'DM Mono',monospace;font-size:.82rem;white-space:nowrap}
+.st{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:20px;font-size:.72rem;font-weight:600;white-space:nowrap}
+.st.good_fit{background:var(--sl);color:#065f46}.st.overfitting{background:var(--dl);color:#991b1b}
+.st.underfitting,.st.no_signal{background:#fff7ed;color:#9a3412}.st.failed{background:#f1f5f9;color:#475569}
+.rowbtn{cursor:pointer}
+.det{display:none;background:#f8fafc}.det.open{display:table-row}
+.det td{padding:16px 20px!important}
+.det ul{margin:6px 0 0;padding-left:18px;font-size:.82rem;line-height:1.65;color:var(--text2)}
+.crown{color:#f59e0b}
+.tie{font-size:.68rem;background:var(--pl);color:var(--p);padding:2px 7px;border-radius:10px;margin-left:6px;font-weight:600}
+.note{font-size:.76rem;color:var(--text3);line-height:1.5;margin-top:10px}
+</style>
+{% endblock %}
 {% block content %}
-<div class="max-w-7xl mx-auto">
-  <!-- Page Header -->
-  <div class="mb-8">
-    <div class="flex justify-between items-start">
-      <div>
-        <h1 class="text-3xl font-bold text-gray-900">Model Comparison</h1>
-        <p class="text-gray-600 mt-2">Detailed comparison of all trained models</p>
-      </div>
-      <div class="flex space-x-3">
-        <a href="/results" class="btn btn-secondary">
-          <i class="fas fa-arrow-left mr-2"></i>
-          Back to Results
-        </a>
-        <button onclick="exportComparison()" class="btn btn-primary">
-          <i class="fas fa-download mr-2"></i>
-          Export Data
-        </button>
-      </div>
-    </div>
-  </div>
+{% set pm = results.primary_metric %}
+<div class="mc">
+  <div class="alert alert-info"><i class="fas fa-info-circle" style="margin-top:2px"></i>
+    <span>Models are ranked by <b>mean cross-validated {{ pm|replace('_',' ') }}</b> on training rows. Models marked <span class="tie">tied</span> are within one CV standard deviation of the best — the difference is not statistically meaningful, so prefer the simpler or faster one. Dummy baseline: <b>{{ '%.3f'|format(results.baseline.cv) }}</b> (CV) / <b>{{ '%.3f'|format(results.baseline.test) }}</b> (test).</span></div>
 
-  <!-- Performance Metrics Card -->
-  <div class="card mb-8">
-    <div class="card-header">
-      <h2 class="card-title">
-        <i class="fas fa-chart-line"></i>
-        Performance Metrics
-      </h2>
-      <div class="flex space-x-2">
-        <button onclick="setMetricView('table')" id="tableViewBtn" class="btn btn-primary">
-          <i class="fas fa-table"></i>
-        </button>
-        <button onclick="setMetricView('chart')" id="chartViewBtn" class="btn btn-secondary">
-          <i class="fas fa-chart-bar"></i>
-        </button>
-      </div>
-    </div>
-
-    <!-- Table View -->
-    <div id="tableView" class="overflow-x-auto">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Model</th>
-            {% for metric in metrics_list %}
-            <th>{{ metric|upper }}</th>
-            {% endfor %}
-            <th>CV Score</th>
-            <th>CV Std</th>
-            <th>Training Time</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for model_key, model_info in model_metrics.items() %}
-          <tr class="{{ 'bg-blue-50' if model_key == best_model }}">
-            <td class="font-medium">
-              <div class="flex items-center">
-                {{ model_info.label }}
-                {% if model_key == best_model %}
-                <span class="ml-2 px-2 py-1 text-xs bg-yellow-100 text-yellow-800 rounded">
-                  Best
-                </span>
-                {% endif %}
-              </div>
-            </td>
-
-            {% for metric, value in model_info.metrics.items() %}
-            <td
-              class="{{ 'font-bold text-blue-600' if metric == 'accuracy' and value == best_accuracy or metric == 'r2' and value == best_r2 }}">
-              {{ "%.4f"|format(value) }}
-            </td>
-            {% endfor %}
-
-            <td>
-              {% if cv_scores[model_key] %}
-              {{ "%.4f"|format(cv_scores[model_key].mean) }}
-              {% else %}
-              <span class="text-gray-400">N/A</span>
-              {% endif %}
-            </td>
-            <td>
-              {% if cv_scores[model_key] %}
-              ±{{ "%.4f"|format(cv_scores[model_key].std) }}
-              {% else %}
-              <span class="text-gray-400">N/A</span>
-              {% endif %}
-            </td>
-
-            <td>{{ "%.1f"|format(model_info.training_time) }}s</td>
-            <td>
-              <button onclick="showModelDetails('{{ model_key }}')" class="text-sm text-blue-600 hover:text-blue-800">
-                <i class="fas fa-info-circle"></i>
-              </button>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-
-    <!-- Chart View -->
-    <div id="chartView" class="hidden">
-      <div class="mb-4">
-        <label class="block text-sm font-medium text-gray-700 mb-2">Select Metric:</label>
-        <select id="metricSelect" class="p-2 border rounded" onchange="updateChart()">
-          {% if 'accuracy' in metrics_list %}
-          <option value="accuracy">Accuracy</option>
-          {% endif %}
-          {% if 'r2' in metrics_list %}
-          <option value="r2">R² Score</option>
-          {% endif %}
-          {% if 'f1' in metrics_list %}
-          <option value="f1">F1 Score</option>
-          {% endif %}
-          {% if 'rmse' in metrics_list %}
-          <option value="rmse">RMSE</option>
-          {% endif %}
-        </select>
-      </div>
-      <div class="h-96">
-        <canvas id="performanceChart"></canvas>
-      </div>
-    </div>
-  </div>
-
-  <!-- Cross-Validation Results -->
-  <div class="card mb-8">
-    <div class="card-header">
-      <h2 class="card-title">
-        <i class="fas fa-exchange-alt"></i>
-        Cross-Validation Results
-      </h2>
-    </div>
-
-    <div class="overflow-x-auto">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Model</th>
-            <th>Mean CV Score</th>
-            <th>Std Dev</th>
-            <th>95% Confidence Interval</th>
-            <th>Rank</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for model_key, scores in cv_scores.items() %}
-          <tr>
-            <td class="font-medium">
-              {{ model_metrics[model_key].label if model_key in model_metrics else model_key }}
-            </td>
-            <td class="font-bold text-blue-600">
-              {{ "%.4f"|format(scores.mean) }}
-            </td>
-            <td>
-              <span class="text-sm text-gray-600">±{{ "%.4f"|format(scores.std) }}</span>
-            </td>
-            <td>
-              <span class="text-sm">
-                ({{ "%.4f"|format(scores.mean - 1.96*scores.std) }},
-                {{ "%.4f"|format(scores.mean + 1.96*scores.std) }})
-              </span>
-            </td>
-            <td>
-              <span class="px-2 py-1 text-xs rounded bg-blue-100 text-blue-800">
-                #{{ loop.index }}
-              </span>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <!-- Feature Importance Comparison -->
-  {% if feature_importance %}
-  <div class="card mb-8">
-    <div class="card-header">
-      <h2 class="card-title">
-        <i class="fas fa-star"></i>
-        Feature Importance Comparison
-      </h2>
-    </div>
-
-    <div class="space-y-6">
-      {% for model_name, importance in feature_importance.items() %}
-      <div>
-        <h4 class="font-medium text-gray-700 mb-3">{{ model_name }}</h4>
-        <div class="space-y-2">
-          {% for feature, score in importance[:5] %}
-          <div>
-            <div class="flex justify-between text-sm text-gray-600 mb-1">
-              <span>{{ feature[:40] }}{% if feature|length > 40 %}...{% endif %}</span>
-              <span>{{ "%.4f"|format(score) }}</span>
-            </div>
-            <div class="progress-bar">
-              <div class="progress-fill" style="width: {{ (score * 100)|int }}%"></div>
-            </div>
-          </div>
-          {% endfor %}
-        </div>
-      </div>
+  <div class="card">
+    <div class="card-head"><h2 class="card-title"><i class="fas fa-table"></i> Leaderboard</h2>
+      <a class="btn btn-sec btn-sm" href="/download_report"><i class="fas fa-download"></i> JSON</a></div>
+    <div class="tbl-wrap"><table class="data-table" id="lb"><thead><tr>
+      <th>#</th><th>Model</th><th>CV {{ pm|replace('_',' ') }}</th><th>Train</th><th>Test</th><th>Train−CV gap</th><th>Fit status</th><th>Time</th><th></th></tr></thead><tbody>
+      {% for m in results.models|selectattr('status','equalto','ok')|sort(attribute='rank') %}
+      <tr class="rowbtn" onclick="tog('{{ m.key }}')">
+        <td>{% if m.rank==1 %}<i class="fas fa-trophy crown"></i>{% else %}{{ m.rank }}{% endif %}</td>
+        <td><b>{{ m.label }}</b>{% if m.tied_with_best and m.rank!=1 %}<span class="tie">tied</span>{% endif %}</td>
+        <td class="num">{{ '%.3f'|format(m.cv_mean) }} <span style="color:var(--text3)">± {{ '%.3f'|format(m.cv_std) }}</span></td>
+        <td class="num">{{ '%.3f'|format(m.train_score) }}</td>
+        <td class="num">{{ '%.3f'|format(m.test_score) }}{% if m.test_ci %} <span style="color:var(--text3);font-size:.7rem">[{{ '%.2f'|format(m.test_ci[0]) }}, {{ '%.2f'|format(m.test_ci[1]) }}]</span>{% endif %}</td>
+        <td class="num" style="color:{% if m.diagnosis.gap>0.2 %}var(--d){% elif m.diagnosis.gap>0.1 %}#d97706{% else %}var(--s){% endif %}">{{ '%+.3f'|format(m.diagnosis.gap) }}</td>
+        <td><span class="st {{ m.diagnosis.status }}">{{ m.diagnosis.status|replace('_',' ')|capitalize }}{% if m.diagnosis.overfit and m.diagnosis.status=='no_signal' %} + overfit{% endif %}</span></td>
+        <td class="num">{{ m.fit_time }}s</td>
+        <td><i class="fas fa-chevron-down" style="color:var(--text3)"></i></td></tr>
+      <tr class="det" id="det_{{ m.key }}"><td colspan="9">
+        <div class="grid2">
+          <div><b style="font-size:.82rem">Parameters</b> <span style="color:var(--text3);font-size:.74rem">({{ m.params_source }})</span>
+            <div class="num" style="margin-top:6px;white-space:normal;line-height:1.7">{% if m.params %}{% for k,v in m.params.items() %}<span class="chip">{{ k }}={{ v }}</span> {% endfor %}{% else %}<span class="chip">scikit-learn defaults</span>{% endif %}</div>
+            <b style="font-size:.82rem;display:block;margin-top:14px">Diagnosis</b>
+            <ul>{% for t in m.diagnosis.messages %}<li>{{ t }}</li>{% endfor %}</ul>
+            {% if m.fit_rows_capped %}<p class="note">Fitted on a {{ m.fit_rows_capped }}-row sample (kernel method).</p>{% endif %}</div>
+          <div><b style="font-size:.82rem">How to improve</b><ul>{% for t in m.suggestions %}<li>{{ t }}</li>{% endfor %}</ul>
+            <b style="font-size:.82rem;display:block;margin-top:14px">Test metrics</b>
+            <div style="margin-top:6px">{% for k,v in m.test_metrics.items() %}<span class="chip" style="margin:0 6px 6px 0">{{ k|replace('_',' ') }} {{ '%.4f'|format(v) }}</span>{% endfor %}</div>
+            <div style="margin-top:12px;display:flex;gap:8px"><a class="btn btn-sec btn-sm" href="/download_model?model={{ m.key }}"><i class="fas fa-box"></i> Model</a>
+              <a class="btn btn-sec btn-sm" href="/download_script?model={{ m.key }}"><i class="fas fa-code"></i> Script</a></div></div>
+        </div></td></tr>
       {% endfor %}
-    </div>
+      {% for m in results.models if m.status!='ok' %}
+      <tr><td>—</td><td><b>{{ m.label }}</b></td><td colspan="6" style="color:var(--d);font-size:.82rem"><i class="fas fa-times-circle"></i> Failed: {{ m.error }}</td><td class="num">{{ m.fit_time }}s</td><td></td></tr>
+      {% endfor %}
+    </tbody></table></div>
   </div>
+
+  <div class="grid2">
+    <div class="card"><div class="card-head"><h2 class="card-title"><i class="fas fa-chart-bar"></i> Train vs CV vs Test</h2></div>
+      <div class="chartbox"><canvas id="cAll"></canvas></div>
+      <p class="note">Models whose Train bar towers over CV/Test are overfitting. Bars near the baseline line have learned little.</p></div>
+    <div class="card"><div class="card-head"><h2 class="card-title"><i class="fas fa-braille"></i> CV stability (per fold)</h2></div>
+      <div class="chartbox"><canvas id="cFold"></canvas></div>
+      <p class="note">Each dot is one cross-validation fold. A wide spread means the estimate is unstable (small data or high-variance model).</p></div>
+  </div>
+
+  <div class="card"><div class="card-head"><h2 class="card-title"><i class="fas fa-stopwatch"></i> Accuracy vs training time</h2></div>
+    <div class="chartbox" style="height:280px"><canvas id="cTime"></canvas></div>
+    <p class="note">Up-and-left is better: high score for little time.</p></div>
+
+  {% if results.recommendations %}
+  <div class="card"><div class="card-head"><h2 class="card-title"><i class="fas fa-lightbulb"></i> Recommendations</h2></div>
+    <ul style="margin:0;padding-left:18px;font-size:.86rem;line-height:1.7;color:var(--text2)">{% for r in results.recommendations %}<li>{{ r }}</li>{% endfor %}</ul></div>
   {% endif %}
 
-  <!-- Model Details Modal -->
-  <div id="modelDetailsModal" class="modal hidden">
-    <div class="modal-content max-w-3xl">
-      <div class="p-6">
-        <div class="flex justify-between items-center mb-6">
-          <h3 class="text-xl font-bold text-gray-900" id="modalTitle">Model Details</h3>
-          <button onclick="closeModal()" class="text-gray-500 hover:text-gray-700">
-            <i class="fas fa-times"></i>
-          </button>
-        </div>
-
-        <div id="modalContent">
-          <!-- Content loaded dynamically -->
-        </div>
-
-        <div class="mt-6 pt-6 border-t border-gray-200">
-          <button onclick="closeModal()" class="btn btn-secondary">
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
+  <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <a href="/results" class="btn btn-sec"><i class="fas fa-arrow-left"></i> Results</a>
+    <a href="/report" class="btn btn-suc"><i class="fas fa-file-alt"></i> Full report</a>
   </div>
 </div>
 {% endblock %}
-
 {% block scripts %}
 <script>
-  let performanceChart = null;
-  let currentView = 'table';
+const R = {{ results_json|tojson }};
+const ok = R.models.filter(m=>m.status==='ok').sort((a,b)=>a.rank-b.rank);
+const lbl = ok.map(m=>m.label.replace(' Classifier','').replace(' Regressor','').replace('Regression',''));
+const common={responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom'}}};
+function tog(k){document.getElementById('det_'+k).classList.toggle('open');}
 
-  function setMetricView(view) {
-    currentView = view;
+new Chart(document.getElementById('cAll'),{type:'bar',data:{labels:lbl,datasets:[
+  {label:'Train',data:ok.map(m=>m.train_score),backgroundColor:'#94a3b8',borderRadius:4},
+  {label:'CV',data:ok.map(m=>m.cv_mean),backgroundColor:'#2563eb',borderRadius:4},
+  {label:'Test',data:ok.map(m=>m.test_score),backgroundColor:'#059669',borderRadius:4},
+  {label:'Baseline',type:'line',data:ok.map(()=>R.baseline.cv),borderColor:'#dc2626',borderDash:[6,4],pointRadius:0}]},
+  options:{...common,scales:{y:{title:{display:true,text:R.primary_metric}},x:{ticks:{maxRotation:40,minRotation:25}}}}});
 
-    if (view === 'table') {
-      document.getElementById('tableView').classList.remove('hidden');
-      document.getElementById('chartView').classList.add('hidden');
-      document.getElementById('tableViewBtn').className = 'btn btn-primary';
-      document.getElementById('chartViewBtn').className = 'btn btn-secondary';
-    } else {
-      document.getElementById('tableView').classList.add('hidden');
-      document.getElementById('chartView').classList.remove('hidden');
-      document.getElementById('tableViewBtn').className = 'btn btn-secondary';
-      document.getElementById('chartViewBtn').className = 'btn btn-primary';
-      updateChart();
-    }
-  }
+const pts=[];ok.forEach((m,i)=>m.cv_folds.forEach(v=>pts.push({x:i,y:v})));
+new Chart(document.getElementById('cFold'),{type:'scatter',data:{datasets:[
+  {label:'Fold score',data:pts,backgroundColor:'rgba(37,99,235,.55)',pointRadius:5},
+  {label:'Mean',data:ok.map((m,i)=>({x:i,y:m.cv_mean})),backgroundColor:'#f59e0b',pointStyle:'rectRot',pointRadius:7}]},
+  options:{...common,scales:{x:{min:-.5,max:ok.length-.5,ticks:{stepSize:1,callback:v=>lbl[v]||'',maxRotation:40,minRotation:25}},y:{title:{display:true,text:R.primary_metric}}}}});
 
-  function updateChart() {
-    const metric = document.getElementById('metricSelect').value;
-    const ctx = document.getElementById('performanceChart').getContext('2d');
-
-    // Destroy existing chart
-    if (performanceChart) {
-      performanceChart.destroy();
-    }
-
-    // Prepare data
-    const models = [];
-    const scores = [];
-    const colors = [];
-
-    {% for model_key, model_info in model_metrics.items() %}
-    models.push("{{ model_info.label }}");
-    scores.push({{ model_info.metrics[metric] if metric in model_info.metrics else 0 }});
-  colors.push("{{ 'rgba(59, 130, 246, 0.7)' if model_key == best_model else 'rgba(156, 163, 175, 0.7)' }}");
-  {% endfor %}
-
-  // Create chart
-  performanceChart = new Chart(ctx, {
-    type: 'bar',
-    data: {
-      labels: models,
-      datasets: [{
-        label: metric.toUpperCase(),
-        data: scores,
-        backgroundColor: colors,
-        borderColor: colors.map(c => c.replace('0.7', '1')),
-        borderWidth: 1
-      }]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: {
-        y: {
-          beginAtZero: metric === 'rmse' ? true : false,
-          title: {
-            display: true,
-            text: metric.toUpperCase()
-          }
-        },
-        x: {
-          ticks: {
-            maxRotation: 45
-          }
-        }
-      },
-      plugins: {
-        legend: {
-          display: false
-        },
-        tooltip: {
-          callbacks: {
-            label: function (context) {
-              return `${metric.toUpperCase()}: ${context.raw.toFixed(4)}`;
-            }
-          }
-        }
-      }
-    }
-  });
-}
-
-  function showModelDetails(modelKey) {
-    // Fetch model details via API
-    fetch(`/api/model_details/${modelKey}`)
-      .then(response => response.json())
-      .then(data => {
-        document.getElementById('modalTitle').textContent = data.label + ' Details';
-
-        let content = `
-                <div class="space-y-4">
-                    <div>
-                        <h4 class="font-medium text-gray-700 mb-2">Performance Metrics</h4>
-                        <div class="grid grid-cols-2 gap-4">
-            `;
-
-        for (const [metric, value] of Object.entries(data.metrics)) {
-          content += `
-                    <div class="p-2 bg-gray-50 rounded">
-                        <div class="text-sm text-gray-600">${metric.toUpperCase()}</div>
-                        <div class="text-lg font-bold">${value.toFixed(4)}</div>
-                    </div>
-                `;
-        }
-
-        content += `
-                        </div>
-                    </div>
-                    
-                    <div>
-                        <h4 class="font-medium text-gray-700 mb-2">Training Information</h4>
-                        <div class="space-y-2">
-                            <div class="flex justify-between">
-                                <span class="text-gray-600">Training Time:</span>
-                                <span class="font-medium">${data.training_time}s</span>
-                            </div>
-                            <div class="flex justify-between">
-                                <span class="text-gray-600">CV Score:</span>
-                                <span class="font-medium">${data.cv_mean ? data.cv_mean.toFixed(4) : 'N/A'}</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-        document.getElementById('modalContent').innerHTML = content;
-        document.getElementById('modelDetailsModal').classList.remove('hidden');
-      })
-      .catch(error => {
-        console.error('Error fetching model details:', error);
-        alert('Failed to load model details');
-      });
-  }
-
-  function closeModal() {
-    document.getElementById('modelDetailsModal').classList.add('hidden');
-  }
-
-  function exportComparison() {
-    // Prepare data for export
-    const exportData = {
-      models: {},
-      summary: {
-        best_model: "{{ best_model }}",
-        comparison_date: new Date().toISOString()
-      }
-    };
-
-    {% for model_key, model_info in model_metrics.items() %}
-    exportData.models["{{ model_key }}"] = {
-      label: "{{ model_info.label }}",
-      metrics: {{ model_info.metrics | tojson }
-  },
-  training_time: { { model_info.training_time } },
-  cv_score: { { cv_scores[model_key].mean if model_key in cv_scores else 'null' } },
-  cv_std: { { cv_scores[model_key].std if model_key in cv_scores else 'null' } }
-    };
-  {% endfor %}
-
-  // Create and download JSON file
-  const dataStr = JSON.stringify(exportData, null, 2);
-  const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
-
-  const exportFileDefaultName = 'model_comparison.json';
-  const linkElement = document.createElement('a');
-  linkElement.setAttribute('href', dataUri);
-  linkElement.setAttribute('download', exportFileDefaultName);
-  linkElement.click();
-}
-
-  // Initialize
-  document.addEventListener('DOMContentLoaded', function () {
-    setMetricView('table');
-  });
+new Chart(document.getElementById('cTime'),{type:'scatter',data:{datasets:[{label:'Model',
+  data:ok.map(m=>({x:m.fit_time,y:m.cv_mean,name:m.label})),backgroundColor:'#2563eb',pointRadius:7}]},
+  options:{...common,plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>`${c.raw.name}: ${c.raw.y.toFixed(3)} in ${c.raw.x}s`}}},
+   scales:{x:{title:{display:true,text:'fit time (s)'}},y:{title:{display:true,text:'CV '+R.primary_metric}}}}});
 </script>
 {% endblock %}

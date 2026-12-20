@@ -524,7 +524,7 @@ MODEL_REGISTRY = {
                     "step": 0.1,
                     "default": 1.0
                 },
-                "model__algorithm": ['SAMME', 'SAMME.R']
+                "model__algorithm": ['SAMME']
             }
         }
     }
