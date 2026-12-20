@@ -61,36 +61,23 @@ select:focus{outline:none;border-color:var(--p)}
     </div>
 
     <div style="border-top:1px solid var(--border2);padding-top:20px;margin-bottom:22px">
-      <h3 style="font-size:.9rem;font-weight:700;margin-bottom:14px">2. Preprocessing Options</h3>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
-        <div>
-          <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;padding:14px;border:1.5px solid var(--border);border-radius:10px;transition:border-color .2s" onmouseover="this.style.borderColor='var(--p)'" onmouseout="this.style.borderColor='var(--border)'">
-            <input type="checkbox" name="auto_clean" id="ac" {% if auto_clean_default %}checked{% endif %} style="accent-color:var(--p);margin-top:2px;flex-shrink:0">
-            <div>
-              <div style="font-weight:600;font-size:.87rem">Auto-clean features</div>
-              <div style="font-size:.76rem;color:var(--text3);margin-top:3px">Impute missing values automatically (median for numeric, mode for categorical)</div>
-            </div>
-          </label>
-        </div>
-        <div>
-          <label style="font-size:.82rem;font-weight:600;margin-bottom:6px;display:block">Feature Engineering Strategy</label>
-          <select name="feature_strategy">
-            <option value="auto">Auto (Recommended)</option>
-            <option value="minimal">Minimal Processing</option>
-            <option value="comprehensive">Comprehensive</option>
-          </select>
-          <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:5px">
-            {% for lbl,clr in [('Zero-Inflated','#faf5ff'),('Regression','var(--pl)'),('Classification','var(--sl)'),('Multi-class','#fefce8')] %}
-            <span style="padding:3px 9px;background:{{ clr }};border-radius:5px;font-size:.72rem;font-weight:500">{{ lbl }}</span>
-            {% endfor %}
-          </div>
+      <h3 style="font-size:.9rem;font-weight:700;margin-bottom:14px">2. Problem Type</h3>
+      <div style="max-width:420px">
+        <select name="task_override">
+          <option value="auto" {% if previous_override in (None,'auto') %}selected{% endif %}>Auto-detect (recommended)</option>
+          <option value="classification" {% if previous_override=='classification' %}selected{% endif %}>Classification (predict a category)</option>
+          <option value="regression" {% if previous_override=='regression' %}selected{% endif %}>Regression (predict a number)</option>
+        </select>
+        <div style="font-size:.76rem;color:var(--text3);margin-top:8px;line-height:1.5">
+          Auto-detect treats text, boolean and integer columns with &le;10 distinct values as classification; everything else as regression.
+          Missing values are imputed later <b>inside</b> each model's pipeline using training rows only, so nothing leaks from the test set.
         </div>
       </div>
     </div>
 
     <div style="display:flex;justify-content:space-between;border-top:1px solid var(--border2);padding-top:16px">
       <a href="/overview" class="btn btn-sec"><i class="fas fa-arrow-left"></i> Back</a>
-      <button type="submit" class="btn btn-pri btn-lg"><i class="fas fa-arrow-right"></i> Continue to Feature Engineering</button>
+      <button type="submit" class="btn btn-pri btn-lg"><i class="fas fa-arrow-right"></i> Continue to Preprocessing</button>
     </div>
   </form>
 </div>

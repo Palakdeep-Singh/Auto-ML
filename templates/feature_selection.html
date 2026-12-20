@@ -26,7 +26,7 @@ input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2)}
     </div>
     <div class="sc-lbl">Problem Type</div>
   </div>
-  <div class="sc"><div class="sc-val">{{ default_n_features }}</div><div class="sc-lbl">Recommended</div></div>
+  <div class="sc"><div class="sc-val">{{ default_n_features }}</div><div class="sc-lbl">Recommended (keep all)</div></div>
   <div class="sc"><div class="sc-val" style="font-size:1rem;color:var(--text3)">Auto</div><div class="sc-lbl">Selection Mode</div></div>
 </div>
 
@@ -39,11 +39,11 @@ input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2)}
         <div style="display:flex;flex-direction:column;gap:8px">
           <label class="method-opt sel" id="oAuto" onclick="selMethod('auto')">
             <input type="radio" name="selection_method" value="auto" checked style="accent-color:var(--p);margin-top:2px;flex-shrink:0">
-            <div><div style="font-weight:600;font-size:.85rem">Automatic</div><div style="font-size:.75rem;color:var(--text3);margin-top:2px">System picks best features using statistical scoring</div></div>
+            <div><div style="font-weight:600;font-size:.85rem">Automatic</div><div style="font-size:.75rem;color:var(--text3);margin-top:2px">Keep every feature (recommended - the models handle irrelevant columns safely inside cross-validation)</div></div>
           </label>
           <label class="method-opt" id="oManual" onclick="selMethod('manual')">
             <input type="radio" name="selection_method" value="manual" style="accent-color:var(--p);margin-top:2px;flex-shrink:0">
-            <div><div style="font-weight:600;font-size:.85rem">Manual</div><div style="font-size:.75rem;color:var(--text3);margin-top:2px">Specify exact number of features to retain</div></div>
+            <div><div style="font-weight:600;font-size:.85rem">Manual</div><div style="font-size:.75rem;color:var(--text3);margin-top:2px">Keep only the top-N features ranked on training rows</div></div>
           </label>
         </div>
       </div>
@@ -54,38 +54,30 @@ input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2)}
             <span style="font-size:.82rem;color:var(--text2)">Features to select</span>
             <span style="font-size:1.3rem;font-weight:800;color:var(--p);font-family:'DM Mono',monospace" id="fval">{{ default_n_features }}</span>
           </div>
-          <input type="range" name="n_features" min="3" max="{{ total_features }}" value="{{ default_n_features }}" id="fslide" oninput="document.getElementById('fval').textContent=this.value">
+          <input type="range" name="n_features" min="3" max="{{ total_features }}" value="{{ default_n_features }}" id="fslide" disabled oninput="document.getElementById('fval').textContent=this.value">
           <div style="display:flex;justify-content:space-between;font-size:.68rem;color:var(--text3);margin-top:4px"><span>3</span><span>{{ total_features//2 }}</span><span>{{ total_features }}</span></div>
           <label style="display:flex;align-items:center;gap:7px;margin-top:12px;cursor:pointer">
-            <input type="checkbox" name="generate_viz" value="yes" style="accent-color:var(--p)">
-            <span style="font-size:.8rem;color:var(--text2)">Generate feature importance chart</span>
+            
+            <span style="font-size:.8rem;color:var(--text2)">(ranking is computed on training rows only)</span>
           </label>
         </div>
       </div>
     </div>
 
     <div style="margin-bottom:20px">
-      <div style="font-size:.82rem;font-weight:700;margin-bottom:10px">Feature Preview <span style="font-weight:400;color:var(--text3)">(top 20)</span></div>
+      <div style="font-size:.82rem;font-weight:700;margin-bottom:10px">Feature ranking <span style="font-weight:400;color:var(--text3)">(top 30)</span></div>
       <div class="tbl-wrap">
         <table class="data-table">
-          <thead><tr><th>#</th><th>Feature</th><th>Type</th><th>Correlation with Target</th><th>Status</th></tr></thead>
+          <thead><tr><th>#</th><th>Feature</th><th>Type</th><th>Relevance to target (mutual information, train rows only)</th></tr></thead>
           <tbody>
             {% for f in feature_stats %}
             <tr>
               <td style="color:var(--text3);font-size:.74rem">{{ loop.index }}</td>
               <td style="font-family:'DM Mono',monospace;font-size:.82rem;font-weight:500">{{ f.name }}</td>
               <td><span class="chip {% if f.type=='numeric' %}chip-b{% else %}chip-g{% endif %}">{{ f.type }}</span></td>
-              <td>
-                {% if f.correlation_with_target != "N/A" %}
-                <div style="display:flex;align-items:center;gap:6px">
-                  <div class="corr-bar"><div class="corr-fill" style="width:{{ (f.correlation_with_target|float*50+50)|int }}%"></div></div>
-                  <span style="font-size:.78rem;font-family:'DM Mono',monospace">{{ f.correlation_with_target }}</span>
-                </div>
-                {% else %}
-                <span style="color:var(--text3);font-size:.78rem">—</span>
-                {% endif %}
-              </td>
-              <td><span class="badge b-suc" style="font-size:.68rem"><i class="fas fa-check"></i> Eligible</span></td>
+              <td><div style="display:flex;align-items:center;gap:8px">
+                  <div class="corr-bar" style="width:140px"><div class="corr-fill" style="width:{{ f.relevance_pct }}%"></div></div>
+                  <span style="font-size:.78rem;font-family:'DM Mono',monospace">{{ '%.3f'|format(f.relevance) }}</span></div></td>
             </tr>
             {% endfor %}
           </tbody>
@@ -104,6 +96,8 @@ input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2)}
 {% block scripts %}
 <script>
 function selMethod(v){
+  document.getElementById('fslide').disabled=(v==='auto');
+  if(v==='auto'){var f=document.getElementById('fslide');f.value=f.max;document.getElementById('fval').textContent=f.max;}
   document.getElementById('oAuto').classList.toggle('sel',v==='auto');
   document.getElementById('oManual').classList.toggle('sel',v==='manual');
 }

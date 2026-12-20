@@ -580,62 +580,33 @@
     progressStatus.innerHTML = `<i class="${statusIcon}"></i> ${statusText}`;
   }
 
+  function esc(t){const d=document.createElement('div');d.textContent=t==null?'':String(t);return d.innerHTML;}
   function showFESummary(summary) {
     const detailsDiv = document.getElementById('progressDetails');
-
-    const featuresBefore = summary.features_before ?? '?';
-    const featuresAfter = summary.features_after ?? '?';
-    const rowsBefore = summary.rows_before ?? 0;
-    const rowsDropped = summary.rows_dropped ?? 0;
-    const finalSamples = rowsBefore - rowsDropped;
-
-    const numericImp = summary.numeric_imputation || 'Numeric imputation applied';
-    const catImp = summary.categorical_imputation || 'Categorical imputation applied';
-    const oneHot = summary.one_hot_encoding || 'One‑hot encoding applied';
-    const freqEnc = summary.frequency_encoding || 'Frequency encoding applied';
-    const finalFeatures = summary.final_features_count || featuresAfter;
-
-    let html = `
+    const sp = summary.split || {};
+    const dropped = (summary.dropped_columns || []).map(c =>
+      `<li><code>${esc(c.column)}</code> &mdash; ${esc(c.reason)}</li>`).join('');
+    const notes = (summary.notes || []).map(n => `<li>${esc(n)}</li>`).join('');
+    detailsDiv.innerHTML = `
       <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-value">${featuresBefore}</div>
-          <div class="stat-label">Original Features</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">${featuresAfter}</div>
-          <div class="stat-label">Processed Features</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">${finalSamples}</div>
-          <div class="stat-label">Final Samples</div>
-        </div>
+        <div class="stat-card"><div class="stat-value">${esc(summary.features_before)}</div><div class="stat-label">Source columns</div></div>
+        <div class="stat-card"><div class="stat-value">${esc(summary.features_after)}</div><div class="stat-label">Usable features</div></div>
+        <div class="stat-card"><div class="stat-value">${esc(sp.train)} / ${esc(sp.test)}</div><div class="stat-label">Train / test rows</div></div>
+        <div class="stat-card"><div class="stat-value">${esc(summary.n_missing_cells)}</div><div class="stat-label">Missing cells</div></div>
       </div>
-      <div class="alert-success mb-4">
-        <i class="fas fa-check-circle"></i>
-        Feature engineering completed successfully!<br>
-        <strong>${featuresBefore} → ${featuresAfter}</strong> features after processing.
-      </div>
+      <div class="alert-success mb-4"><i class="fas fa-check-circle"></i>
+        Preprocessing plan ready. The data was split first (${sp.stratified ? 'stratified' : 'random'}, seed 42);
+        every step below is fitted on training rows only, inside each model's pipeline.</div>
       <div class="two-col">
-        <div class="info-box">
-          <div class="info-title">Applied Transformations:</div>
+        <div class="info-box"><div class="info-title">Applied inside every pipeline:</div>
           <ul class="feature-list">
-            <li><i class="fas fa-check"></i> ${numericImp}</li>
-            <li><i class="fas fa-check"></i> ${catImp}</li>
-            <li><i class="fas fa-check"></i> ${oneHot}</li>
-            <li><i class="fas fa-check"></i> ${freqEnc}</li>
-          </ul>
-        </div>
-        <div class="info-box">
-          <div class="info-title">Feature Types:</div>
-          <div class="flex flex-wrap gap-2">
-            <span class="tag tag-blue">Numeric: ${finalFeatures}</span>
-            <span class="tag tag-green">Encoded: ${freqEnc.includes('Applied') ? 'Yes' : 'No'}</span>
-          </div>
-        </div>
-      </div>
-    `;
-
-    detailsDiv.innerHTML = html;
+            <li><i class="fas fa-check"></i> ${esc(summary.numeric_imputation)}</li>
+            <li><i class="fas fa-check"></i> ${esc(summary.categorical_imputation)}</li>
+            <li><i class="fas fa-check"></i> ${esc(summary.one_hot_encoding)}</li>
+            <li><i class="fas fa-check"></i> ${esc(summary.frequency_encoding)}</li></ul></div>
+        <div class="info-box"><div class="info-title">Columns removed / notes:</div>
+          <ul class="feature-list">${dropped || '<li>No columns removed</li>'}${notes}</ul></div>
+      </div>`;
   }
 
   function resetUI() {
