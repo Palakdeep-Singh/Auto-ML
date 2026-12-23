@@ -499,10 +499,22 @@ def api_model_parameters(task_type, model_key):
 
 def _train_worker(X, y, task, keys, mode, tuning, manual, split):
     try:
-        def prog(key, i, total, msg):
-            TRAINING_STATUS.update({"current_model": key, "model_index": min(i + 1, total),
-                                    "completed_models": i, "total_models": total,
-                                    "progress": i / max(1, total), "message": msg})
+        def prog(key, i, total, msg, overall=None, upd=None):
+            st = {"current_model": key, "model_index": min(i + 1, total), "completed_models": i,
+                  "total_models": total, "message": msg, "stage": (upd or {}).get("stage") or msg,
+                  "heartbeat": time.time()}
+            if overall is not None:
+                st["progress"] = overall
+            TRAINING_STATUS.update(st)
+            if upd:
+                for m in TRAINING_STATUS.get("models", []):
+                    if m["key"] == key:
+                        m.update({k: v for k, v in upd.items() if v is not None or k == "detail"})
+            log = TRAINING_STATUS.setdefault("log", [])
+            if not log or log[-1]["msg"] != msg:
+                log.append({"t": round(time.time() - TRAINING_STATUS.get("started_at", time.time()), 1),
+                            "msg": msg, "level": "error" if "failed" in msg else "info"})
+                del log[:-200]
 
         results, fitted, split_out = E.run_experiment(
             X, y, task, keys, mode, tuning, manual, progress=prog,
@@ -512,13 +524,13 @@ def _train_worker(X, y, task, keys, mode, tuning, manual, split):
         DATASTORE.update({"training_results": results, "fitted_models": fitted,
                           "best_model": fitted[results["best_key"]]})
         TRAINING_STATUS.update({"running": False, "done": True, "error": None, "progress": 1.0,
-                                "message": "Training completed"})
+                                "stage": "Complete", "message": "Training completed"})
     except E.Cancelled:
         TRAINING_STATUS.update({"running": False, "done": True, "error": "Cancelled by user",
                                 "message": "Training cancelled"})
-    except Exception as e:
+    except BaseException as e:      # MemoryError etc. must never leave the UI hanging
         logger.error("Training failed: %s", e, exc_info=True)
-        TRAINING_STATUS.update({"running": False, "done": True, "error": str(e),
+        TRAINING_STATUS.update({"running": False, "done": True, "error": str(e) or type(e).__name__,
                                 "message": f"Training failed: {e}"[:300]})
 
 
@@ -555,7 +567,11 @@ def model_training():
     TRAINING_STATUS.update({"running": True, "done": False, "cancel": False, "error": None,
                             "current_model": None, "model_index": 0, "completed_models": 0,
                             "total_models": len(keys), "progress": 0, "started_at": time.time(),
-                            "message": "Starting training..."})
+                            "heartbeat": time.time(), "stage": "Starting", "log": [],
+                            "message": "Starting training...", "tuning": tuning,
+                            "models": [{"key": k, "label": MODEL_REGISTRY[task][k]["label"],
+                                        "state": "pending", "stage": "Waiting", "detail": ""}
+                                       for k in keys]})
     DATASTORE.pop("training_results", None)
     DATASTORE["train_config"] = {"mode": mode, "tuning": tuning, "models": keys,
                                  "params": {k: manual.get(k, {}) for k in keys}}
@@ -575,6 +591,10 @@ def stop_training():
 @app.route("/api/training_status")
 def training_status():
     s = {k: v for k, v in TRAINING_STATUS.items()}
+    if s.get("started_at"):
+        s["elapsed"] = round(time.time() - s["started_at"], 1)
+    if s.get("heartbeat"):
+        s["since_heartbeat"] = round(time.time() - s["heartbeat"], 1)
     s["has_results"] = DATASTORE.get("training_results") is not None
     return jsonify(_jsonable(s))
 

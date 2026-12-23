@@ -37,6 +37,16 @@
 .logbox{background:#0f172a;color:#cbd5e1;border-radius:10px;padding:12px 14px;font-family:'DM Mono',monospace;font-size:.76rem;max-height:180px;overflow-y:auto;line-height:1.7}
 .logbox .e{color:#fca5a5}.logbox .ok{color:#86efac}
 .actions{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.locked{opacity:.5;pointer-events:none;user-select:none;filter:grayscale(.3)}
+.lockbar{display:none;align-items:center;gap:8px;font-size:.8rem;color:var(--p);background:var(--pl);border-radius:8px;padding:8px 12px;margin-bottom:14px}
+.tstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.ts{background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.ts b{display:block;font-size:.95rem;font-family:'DM Mono',monospace;word-break:break-word}.ts span{font-size:.7rem;color:var(--text3)}
+.mt-tbl td,.mt-tbl th{white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:12px;font-size:.7rem;font-weight:600}
+.pill.pending{background:#f1f5f9;color:#64748b}.pill.running{background:var(--pl);color:var(--p)}
+.pill.done{background:var(--sl);color:#065f46}.pill.failed{background:var(--dl);color:#991b1b}
+.stall{display:none;font-size:.78rem;color:#9a3412;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:8px 12px;margin-bottom:12px}
 .spin{animation:sp 1s linear infinite;display:inline-block}@keyframes sp{to{transform:rotate(360deg)}}
 </style>
 {% endblock %}
@@ -59,6 +69,8 @@
 
   <div class="card" id="cfgCard">
     <div class="card-head"><h2 class="card-title"><i class="fas fa-sliders-h"></i> Configuration</h2></div>
+    <div class="lockbar" id="lockBar"><i class="fas fa-lock"></i> Configuration is locked while training runs.</div>
+    <div id="cfgBody">
 
     <div class="cfg-row">
       <div>
@@ -106,6 +118,7 @@
         <button class="btn btn-pri btn-lg" id="startBtn"><i class="fas fa-play"></i> Start Training</button>
       </div>
     </div>
+    </div>
   </div>
 
   <div class="card" id="progCard" style="display:none">
@@ -113,12 +126,24 @@
       <h2 class="card-title"><i class="fas fa-spinner spin" id="progIcon"></i> <span id="progTitle">Training</span></h2>
       <button class="btn btn-dan btn-sm" id="stopBtn"><i class="fas fa-stop"></i> Stop</button>
     </div>
+    <div class="tstats">
+      <div class="ts"><span>Stage</span><b id="tsStage">Starting</b></div>
+      <div class="ts"><span>Current model</span><b id="tsModel">—</b></div>
+      <div class="ts"><span>Models finished</span><b id="tsDone">0 / 0</b></div>
+      <div class="ts"><span>Elapsed</span><b id="tsTime">0s</b></div>
+    </div>
     <div style="display:flex;justify-content:space-between;font-size:.82rem;margin-bottom:6px">
       <span id="progMsg" style="color:var(--text2)">Starting…</span><b id="progPct">0%</b>
     </div>
     <div class="prog-bar"><div class="prog-fill" id="progBar" style="width:0%"></div></div>
-    <div class="logbox" id="logBox" style="margin-top:16px"></div>
+    <div class="stall" id="stall"></div>
+    <div class="tbl-wrap" style="margin-top:16px"><table class="data-table mt-tbl"><thead><tr>
+      <th>Model</th><th>Status</th><th>Step</th><th>CV</th><th>Train</th><th>Test</th><th>Fit</th><th>Time</th></tr></thead>
+      <tbody id="mRows"></tbody></table></div>
+    <div class="cfg-lbl" style="margin:16px 0 6px"><i class="fas fa-terminal" style="color:var(--p)"></i> Live log</div>
+    <div class="logbox" id="logBox"></div>
     <div id="errBox" class="alert alert-danger" style="display:none;margin-top:14px"></div>
+    <div id="errActions" style="display:none;margin-top:10px"><button class="btn btn-pri" onclick="location.reload()"><i class="fas fa-redo"></i> Reconfigure &amp; retry</button></div>
   </div>
 </div>
 {% endblock %}
@@ -210,44 +235,84 @@ function collectParams(){
   return out;
 }
 
+function lock(on){
+  $('cfgCard').classList.toggle('locked', on);
+  $('lockBar').style.display = on ? 'flex' : 'none';
+  document.querySelectorAll('#cfgCard input, #cfgCard select, #cfgCard button').forEach(el=>{el.disabled=on;});
+  $('startBtn').innerHTML = on ? '<i class="fas fa-spinner spin"></i> Training…' : '<i class="fas fa-play"></i> Start Training';
+}
+const fmt=v=>(v==null||v===''||isNaN(v))?'—':Number(v).toFixed(3);
+const fmtT=sec=>{sec=Math.round(sec||0);return sec>=60?Math.floor(sec/60)+'m '+(sec%60)+'s':sec+'s';};
+function esc(t){const d=document.createElement('div');d.textContent=t==null?'':String(t);return d.innerHTML;}
+
 async function start(){
   if(S.mode==='manual' && !S.selected.size){alert('Select at least one model.');return;}
   const body={model_mode:S.mode, tuning_mode:S.tuning, models:[...S.selected],
               params: (S.mode==='manual'&&S.tuning==='manual') ? collectParams() : {}};
-  $('startBtn').disabled=true;
-  $('progCard').style.display='block'; $('errBox').style.display='none'; $('logBox').innerHTML='';
+  lock(true);
+  $('progCard').style.display='block'; $('errBox').style.display='none'; $('errActions').style.display='none';
+  $('logBox').innerHTML=''; $('mRows').innerHTML=''; S.polls=0; S.nlog=0;
   $('progBar').style.width='0%'; $('progPct').textContent='0%';
   $('progIcon').className='fas fa-spinner spin'; $('progTitle').textContent='Training';
-  $('stopBtn').style.display='inline-flex';
+  $('stopBtn').style.display='inline-flex'; $('stopBtn').disabled=false;
   $('progCard').scrollIntoView({behavior:'smooth'});
   let res, j;
   try{
     res = await fetch('/train_model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     j = await res.json();
-  }catch(e){ fail('Network error: '+e); return; }
-  if(!res.ok || !j.started){ fail(j.error||'Could not start training'); return; }
+  }catch(e){ fail('Network error: '+e, true); return; }
+  if(!res.ok || !j.started){ fail(j.error||'Could not start training', true); return; }
   log(`Started: ${j.selected_models} model(s), tuning = ${j.tuning}`,'ok');
-  S.last=''; S.poll=setInterval(poll,800);
+  S.poll=setInterval(poll,700); poll();
 }
 
-function fail(msg){
-  clearInterval(S.poll); $('startBtn').disabled=false; $('stopBtn').style.display='none';
+function fail(msg, unlock){
+  clearInterval(S.poll); $('stopBtn').style.display='none';
   $('progIcon').className='fas fa-exclamation-circle'; $('progTitle').textContent='Training failed';
   const e=$('errBox'); e.style.display='flex'; e.innerHTML='<i class="fas fa-exclamation-circle"></i><span></span>'; e.querySelector('span').textContent=msg;
   log(msg,'e');
+  // keep config locked after a run that started; allow editing again via retry button
+  if(unlock){ lock(false); } else { $('errActions').style.display='block'; $('lockBar').innerHTML='<i class="fas fa-lock"></i> Locked because a run was started. Use “Reconfigure &amp; retry” to change settings.'; }
+}
+
+function renderModels(list){
+  $('mRows').innerHTML=(list||[]).map(m=>{
+    const step = m.state==='failed' ? `<span style="color:var(--d);white-space:normal">${esc(m.error)}</span>`
+               : esc((m.stage||'')+(m.detail?' · '+m.detail:''));
+    const icon = {pending:'clock',running:'spinner spin',done:'check',failed:'times'}[m.state]||'clock';
+    return `<tr><td><b>${esc(m.label)}</b></td><td><span class="pill ${m.state}"><i class="fas fa-${icon}"></i> ${m.state}</span></td>
+      <td style="white-space:normal;max-width:260px">${step}</td><td class="num">${fmt(m.cv)}</td><td class="num">${fmt(m.train)}</td>
+      <td class="num">${fmt(m.test)}</td><td>${m.fit?esc(String(m.fit).replace('_',' ')):'—'}</td><td class="num">${m.seconds!=null?fmtT(m.seconds):'—'}</td></tr>`;
+  }).join('');
 }
 
 async function poll(){
-  let s; try{ s=await (await fetch('/api/training_status')).json(); }catch(e){return;}
+  let s; try{ s=await (await fetch('/api/training_status',{cache:'no-store'})).json(); }catch(e){return;}
+  S.polls=(S.polls||0)+1;
+  // server restarted / different worker => status is idle although we started a run
+  if(!s.running && !s.done && S.polls>3){
+    fail('Training state was lost: the server restarted (typically out of memory on a small/free plan) or the app runs more than one worker. Try fewer models or a smaller dataset, and make sure the host runs a single worker.', false); return; }
   const pct=Math.round((s.progress||0)*100);
   $('progBar').style.width=pct+'%'; $('progPct').textContent=pct+'%'; $('progMsg').textContent=s.message||'';
-  if(s.message && s.message!==S.last){ S.last=s.message; log(s.message); }
+  $('tsStage').textContent=s.stage||'—';
+  const cur=(s.models||[]).find(m=>m.key===s.current_model);
+  $('tsModel').textContent=cur?cur.label:'—';
+  $('tsDone').textContent=`${(s.models||[]).filter(m=>m.state==='done'||m.state==='failed').length} / ${s.total_models||0}`;
+  $('tsTime').textContent=fmtT(s.elapsed);
+  renderModels(s.models);
+  (s.log||[]).slice(S.nlog||0).forEach(l=>log(`[${fmtT(l.t)}] ${l.msg}`, l.level==='error'?'e':''));
+  S.nlog=(s.log||[]).length;
+  const st=$('stall');
+  if(s.running && s.since_heartbeat>45){ st.style.display='block';
+    st.textContent=`Still working — no update for ${fmtT(s.since_heartbeat)}. Large models on big data can take a while per step; this is normal unless it exceeds a few minutes.`; }
+  else st.style.display='none';
   if(s.done && !s.running){
     clearInterval(S.poll);
-    if(s.error){ fail(s.error); return; }
+    if(s.error){ fail(s.error, false); return; }
     $('progIcon').className='fas fa-check-circle'; $('progTitle').textContent='Training complete';
-    $('stopBtn').style.display='none'; log('Done. Opening results…','ok');
-    setTimeout(()=>location.href='/results',900);
+    $('stopBtn').style.display='none'; $('progBar').style.width='100%'; $('progPct').textContent='100%';
+    log('Done. Opening results…','ok');
+    setTimeout(()=>location.href='/results',1200);
   }
 }
 $('startBtn').onclick=start;
@@ -278,11 +343,11 @@ async function aiConfigure(){
   btn.disabled=false; btn.innerHTML='<i class="fas fa-wand-magic-sparkles"></i> Configure with AI';
 }
 $('aiCfgBtn').onclick=aiConfigure;
-$('stopBtn').onclick=()=>{fetch('/api/stop_training',{method:'POST'}); log('Stop requested…');};
+$('stopBtn').onclick=()=>{fetch('/api/stop_training',{method:'POST'}); $('stopBtn').disabled=true; log('Stop requested - finishing the current step…');};
 
 // resume UI if a run is already in progress (page reload)
 fetch('/api/training_status').then(r=>r.json()).then(s=>{
-  if(s.running){ $('startBtn').disabled=true; $('progCard').style.display='block'; S.last=''; S.poll=setInterval(poll,800); }
+  if(s.running){ lock(true); $('progCard').style.display='block'; S.polls=0; S.nlog=0; S.poll=setInterval(poll,700); poll(); }
 });
 refresh();
 </script>

@@ -14,6 +14,7 @@ Principles
 """
 from __future__ import annotations
 
+import os
 import time
 import warnings
 
@@ -32,7 +33,7 @@ from sklearn.metrics import (
     recall_score, roc_auc_score,
 )
 from sklearn.model_selection import (
-    KFold, RandomizedSearchCV, StratifiedKFold, cross_validate,
+    KFold, ParameterSampler, StratifiedKFold, cross_validate,
     learning_curve, train_test_split,
 )
 from sklearn.pipeline import Pipeline
@@ -57,6 +58,16 @@ DEFAULT_SEARCH_ROWS = 25000
 
 class Cancelled(Exception):
     pass
+
+
+def _jobs():
+    """Parallel workers for CV. Small hosts (Render free: 512 MB) must not fork a process per core."""
+    env = os.environ.get("N_JOBS")
+    if env:
+        return int(env)
+    if os.environ.get("RENDER"):
+        return 1
+    return max(1, min(4, os.cpu_count() or 1))
 
 
 # --------------------------------------------------------------------------
@@ -586,7 +597,12 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
         if should_cancel():
             raise Cancelled()
         label = registry_entry(task, key)["label"]
-        progress(key, i, total, f"Training {label} ({i + 1}/{total})")
+
+        def emit(msg, frac=0.0, **upd):
+            """frac = progress inside this model (0..1); overall reserves the last 8% for diagnostics."""
+            progress(key, i, total, msg, overall=min(0.92, 0.92 * (i + frac) / total), upd=upd)
+
+        emit(f"{label}: starting", 0.0, state="running", stage="Starting")
         rec = {"key": key, "label": label, "status": "ok", "error": None}
         t0 = time.time()
         try:
@@ -596,38 +612,51 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
                 space = search_space(key)
                 Xs, ys, sampled = _sample(X_tr, y_tr, SEARCH_ROW_CAP.get(key, DEFAULT_SEARCH_ROWS), task)
                 rec["search_rows"] = int(len(Xs))
+                cvs = _cv_for(task, ys)
                 if space:
-                    search = RandomizedSearchCV(
-                        base_pipe, space, n_iter=n_search_iter(key, len(Xs)), cv=_cv_for(task, ys),
-                        scoring=pm_scoring, random_state=SEED, n_jobs=-1, refit=False,
-                        return_train_score=True, error_score="raise")
-                    search.fit(Xs, ys)
-                    bi = search.best_index_
-                    best_params = {k.replace("model__", ""): _clean(v) for k, v in search.best_params_.items()}
-                    cvr = search.cv_results_
-                    cv_mean = float(cvr["mean_test_score"][bi])
-                    cv_std = float(cvr["std_test_score"][bi])
-                    cv_train = float(cvr["mean_train_score"][bi])
-                    fold_scores = [float(cvr[f"split{k}_test_score"][bi]) for k in range(_cv_for(task, ys).get_n_splits())]
-                    rec["n_candidates"] = int(len(cvr["mean_test_score"]))
+                    # random search: scikit-learn defaults first, then sampled candidates (same CV for all)
+                    cands = [{}] + list(ParameterSampler(space, n_iter=n_search_iter(key, len(Xs)),
+                                                         random_state=SEED))
+                    best = None
+                    for ci, cand in enumerate(cands, 1):
+                        if should_cancel():
+                            raise Cancelled()
+                        emit(f"{label}: tuning, candidate {ci}/{len(cands)}"
+                             + (f" (best CV so far {best['mean']:.3f})" if best else ""),
+                             0.05 + 0.75 * (ci - 1) / len(cands), state="running",
+                             stage="Tuning", detail=f"candidate {ci}/{len(cands)}",
+                             cv=best["mean"] if best else None)
+                        res = cross_validate(clone(base_pipe).set_params(**cand), Xs, ys, cv=cvs,
+                                             scoring=pm_scoring, return_train_score=True,
+                                             n_jobs=_jobs(), error_score="raise")
+                        mean = float(res["test_score"].mean())
+                        if best is None or mean > best["mean"]:
+                            best = {"mean": mean, "std": float(res["test_score"].std()),
+                                    "train": float(res["train_score"].mean()),
+                                    "folds": [float(v) for v in res["test_score"]], "params": cand}
+                    best_params = {k.replace("model__", ""): _clean(v) for k, v in best["params"].items()}
+                    cv_mean, cv_std, cv_train, fold_scores = best["mean"], best["std"], best["train"], best["folds"]
+                    rec["n_candidates"] = len(cands)
                 else:
                     best_params = {}
-                    res = cross_validate(base_pipe, Xs, ys, cv=_cv_for(task, ys), scoring=pm_scoring,
-                                         return_train_score=True, n_jobs=-1, error_score="raise")
+                    emit(f"{label}: cross-validating", 0.4, state="running", stage="Cross-validating")
+                    res = cross_validate(base_pipe, Xs, ys, cv=cvs, scoring=pm_scoring,
+                                         return_train_score=True, n_jobs=_jobs(), error_score="raise")
                     cv_mean, cv_std = float(res["test_score"].mean()), float(res["test_score"].std())
                     cv_train = float(res["train_score"].mean())
                     fold_scores = [float(v) for v in res["test_score"]]
                 rec["params"] = best_params
-                rec["params_source"] = "auto-tuned (randomised search, CV on train rows only)"
+                rec["params_source"] = "auto-tuned (random search incl. defaults, CV on train rows only)"
                 rec["cv_note"] = ("CV score of the best candidate; slightly optimistic because it was "
                                   "selected from several candidates. Test score is the unbiased figure.")
                 fit_pipe = build_pipeline(task, key, X_tr, best_params)
             else:
                 params = parse_manual_params(task, key, manual_params.get(key, {}))
                 fit_pipe = build_pipeline(task, key, X_tr, params)
-                Xs, ys, sampled = X_tr, y_tr, False
+                emit(f"{label}: cross-validating ({cv.get_n_splits()} folds)", 0.15,
+                     state="running", stage="Cross-validating")
                 res = cross_validate(clone(fit_pipe), X_tr, y_tr, cv=cv, scoring=pm_scoring,
-                                     return_train_score=True, n_jobs=-1, error_score="raise")
+                                     return_train_score=True, n_jobs=_jobs(), error_score="raise")
                 cv_mean, cv_std = float(res["test_score"].mean()), float(res["test_score"].std())
                 cv_train = float(res["train_score"].mean())
                 fold_scores = [float(v) for v in res["test_score"]]
@@ -635,7 +664,11 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
                 rec["params_source"] = "your manual parameters (defaults for anything not set)"
                 rec["search_rows"] = int(len(X_tr))
 
+            if should_cancel():
+                raise Cancelled()
             # final fit on (capped for quadratic models) full training rows
+            emit(f"{label}: fitting final model (CV {cv_mean:.3f})", 0.85, state="running",
+                 stage="Final fit", cv=cv_mean)
             fit_X, fit_y = X_tr, y_tr
             if key in QUADRATIC and len(X_tr) > QUADRATIC_CAP:
                 fit_X, fit_y, _ = _sample(X_tr, y_tr, QUADRATIC_CAP, task)
@@ -645,6 +678,7 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
                     "(kernel methods are quadratic in rows).")
             fit_pipe.fit(fit_X, fit_y)
 
+            emit(f"{label}: scoring on train and test sets", 0.95, state="running", stage="Scoring")
             train_m = full_metrics(task, fit_pipe, X_tr, y_tr)
             test_m = full_metrics(task, fit_pipe, X_te, y_te)
             test_pred = fit_pipe.predict(X_te)
@@ -662,13 +696,17 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
             rec["diagnosis"] = diag
             rec["suggestions"] = suggestions_for(task, key, diag, len(X_tr), X.shape[1])
             fitted[key] = fit_pipe
+            emit(f"Finished {label}: CV {cv_mean:.3f} | test {rec['test_score']:.3f} ({diag['status'].replace('_', ' ')})",
+                 1.0, state="done", stage="Done", cv=cv_mean, train=rec["train_score"],
+                 test=rec["test_score"], fit=diag["status"], seconds=rec["fit_time"], detail="")
         except Cancelled:
             raise
         except Exception as e:
             rec.update({"status": "failed", "error": f"{type(e).__name__}: {e}"[:400],
                         "fit_time": round(time.time() - t0, 2)})
+            emit(f"{label} failed: {rec['error']}", 1.0, state="failed", stage="Failed",
+                 error=rec["error"], seconds=rec["fit_time"])
         results["models"].append(rec)
-        progress(key, i + 1, total, f"Finished {label}")
 
     ok = [m for m in results["models"] if m["status"] == "ok"]
     if not ok:
@@ -686,7 +724,8 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
                                  "cross-validation on the training rows. The test set was not used to choose.")
 
     # --- deep diagnostics for the best model ----------------------------------
-    progress(best["key"], total, total, "Computing diagnostics for best model")
+    progress(best["key"], total, total, "Computing diagnostics for best model (importance, learning curve)",
+             overall=0.93, upd={})
     bp = fitted[best["key"]]
     try:
         pred = bp.predict(X_te)
@@ -706,6 +745,7 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
     except Exception as e:
         results["warnings"].append(f"Could not compute prediction diagnostics: {e}")
 
+    progress(best["key"], total, total, "Computing feature importance", overall=0.95, upd={})
     try:
         Xi, yi = (X_te, y_te) if len(X_te) <= 3000 else _sample(X_te, y_te, 3000, task)[:2]
         pi = permutation_importance(bp, Xi, yi, n_repeats=5, random_state=SEED, scoring=pm_scoring, n_jobs=1)
@@ -718,11 +758,12 @@ def run_experiment(X, y, task, model_keys, mode, tuning, manual_params=None,
     except Exception as e:
         results["warnings"].append(f"Feature importance unavailable: {e}")
 
+    progress(best["key"], total, total, "Computing learning curve", overall=0.97, upd={})
     try:
         Xl, yl, _ = _sample(X_tr, y_tr, 8000, task)
         sizes, trs, vas = learning_curve(
             clone(bp), Xl, yl, train_sizes=np.linspace(0.2, 1.0, 5), cv=_cv_for(task, yl),
-            scoring=pm_scoring, n_jobs=-1, random_state=SEED, shuffle=True)
+            scoring=pm_scoring, n_jobs=_jobs(), random_state=SEED, shuffle=True)
         lc = {"sizes": [int(s) for s in sizes], "train": trs.mean(1).tolist(), "val": vas.mean(1).tolist(),
               "val_std": vas.std(1).tolist()}
         slope = lc["val"][-1] - lc["val"][-2]
