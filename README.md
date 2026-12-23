@@ -156,9 +156,9 @@ Auto-ML/
 │
 ├── static/
 │   ├── custom.css
-│   ├── customer_churn.csv    # Sample dataset
-│   ├── heart_disease.csv     # Sample dataset
-│   └── house_prices.csv      # Sample dataset
+│   ├── breast_cancer.csv    # Real sample (sklearn, BSD)
+│   ├── diabetes.csv         # Real sample (sklearn, BSD)
+│   └── wine.csv             # Real sample (sklearn, BSD)
 │
 └── templates/
     ├── base.html             # Master layout (sidebar, topbar, CSS vars)
