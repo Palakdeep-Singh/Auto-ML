@@ -117,92 +117,143 @@ def inject_template_context():
 # Routes
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Upload: parse -> clean -> profile -> charts, with real progress
+# ---------------------------------------------------------------------------
+NA_TOKENS = ["", " ", "NA", "N/A", "null", "None", "?", "nan"]
+UPLOAD_STATUS = {"id": 0, "stage": -1, "progress": 0, "message": "Idle", "done": False, "error": None}
+UPLOAD_STAGES = ["Parsing rows", "Cleaning columns", "Profiling data", "Building charts"]
+
+
+def _detect_sep(head: str) -> str:
+    lines = [l for l in head.splitlines() if l.strip()][:20]
+    best, best_score = ",", -1
+    for sep in [",", ";", "\t", "|"]:
+        counts = [l.count(sep) for l in lines]
+        if not counts or counts[0] == 0:
+            continue
+        consistent = sum(1 for c in counts if c == counts[0])
+        score = consistent * 1000 + counts[0]
+        if score > best_score:
+            best, best_score = sep, score
+    return best
+
+
+def _ingest(raw: bytes, filename: str, progress=lambda *a: None):
+    """Parse + clean + profile an uploaded CSV into DATASTORE. Raises ValueError with a user-facing message."""
+    if not filename.lower().endswith(".csv"):
+        raise ValueError("Only CSV files allowed")
+    if not raw.strip():
+        raise ValueError("Empty dataset")
+    DATASTORE.clear()
+    DATASTORE["processing_complete"] = False
+
+    progress(0, 5, "Detecting separator and parsing rows")
+    head = raw[:20000].decode("utf-8", errors="ignore")
+    sep = _detect_sep(head)
+    try:
+        df = pd.read_csv(io.BytesIO(raw), sep=sep, na_values=NA_TOKENS, encoding_errors="replace",
+                         low_memory=False)
+    except Exception as e:
+        raise ValueError(f"Could not parse this file as CSV: {str(e)[:150]}")
+    if len(df.columns) == 0 or len(df) == 0:
+        raise ValueError("Empty dataset")
+    if len(df) > MAX_ROWS:
+        raise ValueError(f"This file has {len(df):,} rows; this server is limited to {MAX_ROWS:,} rows "
+                         "(memory). Please upload a random sample of your data.")
+    DATASTORE["original_df"] = df
+    DATASTORE["original_missing"] = {
+        "numeric": int(df.select_dtypes(include="number").isna().sum().sum()),
+        "categorical": int(df.select_dtypes(exclude="number").isna().sum().sum())}
+
+    progress(1, 30, f"Cleaning column names ({len(df):,} rows x {len(df.columns)} columns)")
+    df_clean = df.copy()
+    df_clean.columns = [str(c).strip().lower().replace(" ", "_") for c in df_clean.columns]
+    drop = [c for c in df_clean.columns
+            if c.startswith("unnamed") or c in ("index", "id", "row")]
+    if drop:
+        df_clean = df_clean.drop(columns=drop)
+        logger.info("Removed index columns during upload: %s", drop)
+    empty = df_clean.columns[df_clean.isna().all()].tolist()
+    if empty:
+        df_clean = df_clean.drop(columns=empty)
+    DATASTORE["cleaned_df"] = df_clean
+    DATASTORE["current_df"] = df_clean.copy()
+
+    progress(2, 55, "Profiling types, missing values and statistics")
+    DATASTORE["eda_report"] = generate_eda_report(df_clean)
+
+    progress(3, 75, "Building charts")
+    try:
+        DATASTORE["viz_data"] = create_visualizations(
+            df_clean.sample(2000, random_state=42) if len(df_clean) > 2000 else df_clean)
+    except Exception as e:
+        logger.warning("Visualization error: %s", e)
+        DATASTORE["viz_data"] = {}
+    DATASTORE["processing_complete"] = True
+    progress(4, 100, "Done")
+
+
+def _upload_worker(job, raw, filename):
+    def prog(stage, pct, msg):
+        if UPLOAD_STATUS["id"] == job:
+            UPLOAD_STATUS.update({"stage": stage, "progress": pct, "message": msg})
+    try:
+        _ingest(raw, filename, prog)
+        if UPLOAD_STATUS["id"] == job:
+            UPLOAD_STATUS.update({"done": True, "error": None, "progress": 100, "message": "Done"})
+    except ValueError as e:
+        if UPLOAD_STATUS["id"] == job:
+            UPLOAD_STATUS.update({"done": True, "error": str(e), "message": str(e)})
+    except Exception as e:
+        logger.error("Upload failed: %s", e, exc_info=True)
+        if UPLOAD_STATUS["id"] == job:
+            UPLOAD_STATUS.update({"done": True, "error": "Could not process this file: " + str(e)[:150]})
+
+
+@app.route("/api/upload", methods=["POST"])
+def api_upload():
+    """Raw body upload (optionally gzip-compressed by the browser). Returns at once; poll /api/upload_status."""
+    import zlib
+    raw = request.get_data(cache=False)
+    name = request.headers.get("X-Filename", "upload.csv")
+    if request.headers.get("X-Encoding") == "gzip":
+        try:
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            raw = d.decompress(raw, MAX_UPLOAD_MB * 1024 * 1024 + 1)
+            if d.unconsumed_tail:
+                return jsonify({"error": f"File too large (limit {MAX_UPLOAD_MB} MB uncompressed)."}), 413
+        except zlib.error:
+            return jsonify({"error": "The compressed upload was corrupted. Please try again."}), 400
+    if len(raw) > MAX_UPLOAD_MB * 1024 * 1024:
+        return jsonify({"error": f"File too large (limit {MAX_UPLOAD_MB} MB)."}), 413
+    job = UPLOAD_STATUS["id"] + 1
+    UPLOAD_STATUS.update({"id": job, "stage": -1, "progress": 2, "message": "Received - starting",
+                          "done": False, "error": None})
+    threading.Thread(target=_upload_worker, args=(job, raw, name), daemon=True).start()
+    return jsonify({"started": True, "job": job}), 202
+
+
+@app.route("/api/upload_status")
+def api_upload_status():
+    return jsonify({**UPLOAD_STATUS, "stages": UPLOAD_STAGES})
+
+
 @app.route("/", methods=["GET", "POST"])
 def index():
-    """Main upload page."""
+    """Home page. POST is the no-JavaScript fallback for uploads."""
     if request.method == "POST":
         file = request.files.get("file")
-
         if not file:
             return render_template("upload.html", error="No file selected")
-
-        if not file.filename.endswith(".csv"):
-            return render_template("upload.html", error="Only CSV files allowed")
-
         try:
-            DATASTORE.clear()
-            DATASTORE["processing_complete"] = False
-
-            file.seek(0)
-            content = file.read().decode('utf-8', errors='ignore')
-
-            df = None
-            for sep in [',', ';', '\t', '|']:
-                try:
-                    df = pd.read_csv(io.StringIO(content), sep=sep, engine='python')
-                    if len(df.columns) > 1:
-                        break
-                except Exception:
-                    continue
-
-            if df is None or len(df.columns) <= 1:
-                df = pd.read_csv(io.StringIO(content), engine='python')
-
-            if df is None or len(df) == 0:
-                return render_template("upload.html", error="Empty dataset")
-
-            if len(df) > MAX_ROWS:
-                return render_template("upload.html", error=(
-                    f"This file has {len(df):,} rows; this server is limited to {MAX_ROWS:,} rows "
-                    "(memory). Please upload a random sample of your data."))
-
-            if len(df.columns) == 0:
-                return render_template("upload.html", error="Dataset has no columns")
-
-            DATASTORE["original_df"] = df
-            DATASTORE["original_missing"] = {
-                "numeric":     int(df.select_dtypes(include="number").isna().sum().sum()),
-                "categorical": int(df.select_dtypes(exclude="number").isna().sum().sum())
-            }
-
-            df_clean = df.copy()
-            df_clean.columns = [str(col).strip().lower().replace(' ', '_') for col in df_clean.columns]
-            df_clean = df_clean.replace(["", " ", "NA", "N/A", "null", "None", "?", "nan"], np.nan)
-
-            cols_to_remove = []
-            for col in df_clean.columns:
-                col_lower = str(col).lower()
-                if (col_lower.startswith('unnamed') or
-                        col_lower == 'index' or
-                        col_lower == 'id' or
-                        col_lower == 'row' or
-                        ('unnamed' in col_lower and
-                         col_lower.replace('unnamed', '').replace(':', '').replace('_', '').isdigit())):
-                    cols_to_remove.append(col)
-
-            if cols_to_remove:
-                df_clean = df_clean.drop(columns=cols_to_remove)
-                logger.info("Removed index columns during upload: %s", cols_to_remove)
-
-            empty_cols = df_clean.columns[df_clean.isna().all()].tolist()
-            if empty_cols:
-                df_clean = df_clean.drop(columns=empty_cols)
-
-            DATASTORE["cleaned_df"]          = df_clean
-            DATASTORE["current_df"]          = df_clean.copy()
-            DATASTORE["processing_complete"] = True
-            DATASTORE["eda_report"]          = generate_eda_report(df_clean)
-
+            _ingest(file.read(), file.filename or "", lambda *a: None)
             return redirect(url_for("dataset_overview"))
-
+        except ValueError as e:
+            return render_template("upload.html", error=str(e))
         except Exception as e:
-            error_msg = str(e)
-            if "MemoryError" in error_msg:
-                error_msg = "File too large. Try a smaller file or sample your data first."
-            elif "utf-8" in error_msg.lower():
-                error_msg = "Encoding error. Try saving the file as UTF-8 CSV."
-            return render_template("upload.html", error=f"Error processing file: {error_msg}")
-
+            logger.error("Upload failed: %s", e, exc_info=True)
+            return render_template("upload.html", error=f"Error processing file: {str(e)[:150]}")
     return render_template("index.html")
 
 
@@ -211,32 +262,19 @@ def dataset_overview():
     df = DATASTORE.get("cleaned_df")
     if df is None:
         return redirect(url_for("index"))
-
-    eda_report = generate_eda_report(df)
-
-    try:
-        df_viz = df.sample(5000, random_state=42) if len(df) > 10000 else df
-        viz_data = create_visualizations(df_viz)
-    except Exception as e:
-        logger.warning("Visualization error: %s", e)
-        viz_data = {}
-
-    sample_data = df.head(10).to_html(
-        classes="table table-striped table-bordered",
-        index=False,
-        na_rep="N/A"
-    )
-
-    return render_template(
-        "dataset_overview.html",
-        overview=eda_report["overview"],
-        columns=eda_report["columns"],
-        sample_data=sample_data,
-        viz_data=viz_data,
-        column_count=len(df.columns),
-        row_count=len(df)
-    )
-
+    eda_report = DATASTORE.get("eda_report") or generate_eda_report(df)
+    viz_data = DATASTORE.get("viz_data")
+    if viz_data is None:
+        try:
+            viz_data = create_visualizations(df.sample(2000, random_state=42) if len(df) > 2000 else df)
+        except Exception as e:
+            logger.warning("Visualization error: %s", e)
+            viz_data = {}
+        DATASTORE["viz_data"] = viz_data
+    sample_data = df.head(10).to_html(classes="table table-striped table-bordered", index=False, na_rep="N/A")
+    return render_template("dataset_overview.html", overview=eda_report["overview"],
+                           columns=eda_report["columns"], sample_data=sample_data, viz_data=viz_data,
+                           column_count=len(df.columns), row_count=len(df))
 
 
 # ===========================================================================

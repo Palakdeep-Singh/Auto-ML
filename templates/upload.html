@@ -36,6 +36,7 @@
 .up-steps li.ok .dot{background:var(--s);border-color:var(--s);color:#fff;animation:pop .35s ease}
 @keyframes spinr{to{transform:rotate(360deg)}}
 @keyframes pop{0%{transform:scale(.4)}70%{transform:scale(1.2)}100%{transform:scale(1)}}
+.up-steps em{margin-left:auto;font-style:normal;font-family:'DM Mono',monospace;font-size:.74rem;color:var(--p)}
 .up-meta{display:flex;justify-content:space-between;font-size:.78rem;color:var(--text2);margin-top:8px;font-family:'DM Mono',monospace}
 </style>
 {% endblock %}
@@ -86,12 +87,14 @@
     <div class="up-bar" id="upBar"><div class="up-fill" id="upFill"></div></div>
     <div class="up-meta"><span id="upBytes"></span><span id="upSpeed"></span></div>
     <ul class="up-steps" id="upSteps">
-      <li data-s="0"><span class="dot"><i class="fas fa-check"></i></span> Uploading file to server</li>
-      <li data-s="1"><span class="dot"><i class="fas fa-check"></i></span> Detecting separator &amp; parsing rows</li>
-      <li data-s="2"><span class="dot"><i class="fas fa-check"></i></span> Cleaning column names, removing ID &amp; empty columns</li>
-      <li data-s="3"><span class="dot"><i class="fas fa-check"></i></span> Profiling data (types, missing values, statistics)</li>
-      <li data-s="4"><span class="dot"><i class="fas fa-check"></i></span> Preparing overview</li>
+      <li data-s="0"><span class="dot"><i class="fas fa-check"></i></span> <span class="lbl">Reading &amp; compressing file</span><em></em></li>
+      <li data-s="1"><span class="dot"><i class="fas fa-check"></i></span> <span class="lbl">Uploading to server</span><em></em></li>
+      <li data-s="2"><span class="dot"><i class="fas fa-check"></i></span> <span class="lbl">Parsing rows</span><em></em></li>
+      <li data-s="3"><span class="dot"><i class="fas fa-check"></i></span> <span class="lbl">Cleaning columns</span><em></em></li>
+      <li data-s="4"><span class="dot"><i class="fas fa-check"></i></span> <span class="lbl">Profiling data</span><em></em></li>
+      <li data-s="5"><span class="dot"><i class="fas fa-check"></i></span> <span class="lbl">Building charts</span><em></em></li>
     </ul>
+    <div style="margin-top:16px"><button type="button" id="upCancel" class="btn btn-sec btn-sm"><i class="fas fa-xmark"></i> Cancel</button></div>
     <div id="upErr" class="alert alert-danger" style="display:none;margin:18px 0 0"></div>
     <div id="upRetry" style="display:none;margin-top:12px"><button type="button" class="btn btn-pri" onclick="resetUp()"><i class="fas fa-redo"></i> Try another file</button></div>
   </div>
@@ -161,56 +164,89 @@ function show(){if(!fi.files.length)return;const f=fi.files[0];document.getEleme
 function clearF(){fi.value='';p.style.display='none';z.style.display='block';}
 function fmt(b){if(!b)return'0 B';const s=['B','KB','MB','GB'],i=Math.floor(Math.log(b)/Math.log(1024));return(b/Math.pow(1024,i)).toFixed(1)+' '+s[i];}
 
-// ---- animated upload with real byte progress, then staged "server is working" steps
-let T0=0, stepTimer=null, curStep=0;
-function setStep(n){curStep=n;document.querySelectorAll('#upSteps li').forEach(li=>{const i=+li.dataset.s;
-  li.className=i<n?'ok':(i===n?'active':'');});}
-function fmtB(b){return fmt(b);}
-document.getElementById('uform').addEventListener('submit',function(e){
+// ---- fast + live upload: gzip in the browser -> upload with real progress -> poll real server stages
+const $=id=>document.getElementById(id);
+let shown=0,target=0,raf=null,xhr=null,pollT=null,cancelled=false,curStep=0;
+function setStep(n,note){curStep=n;document.querySelectorAll('#upSteps li').forEach(li=>{const i=+li.dataset.s;
+  li.className=i<n?'ok':(i===n?'active':''); if(i===n&&note!==undefined) li.querySelector('em').textContent=note; else if(i!==n) li.querySelector('em').textContent='';});}
+function tick(){ // smooth the displayed number so the UI is always visibly alive
+  shown+=(target-shown)*0.18; if(Math.abs(target-shown)<0.05) shown=target;
+  const v=Math.max(0,Math.min(100,shown));
+  $('upFill').style.width=v+'%'; $('upPct').textContent=Math.round(v)+'%'; raf=requestAnimationFrame(tick);}
+const fmtS=s=>!isFinite(s)||s<0?'':(s<1?'<1s':s<60?Math.round(s)+'s':Math.floor(s/60)+'m '+Math.round(s%60)+'s');
+
+async function gzipFile(file,onp){
+  if(!('CompressionStream' in window)||!file.stream) return {blob:file,gz:false};
+  let read=0;
+  const counter=new TransformStream({transform(chunk,c){read+=chunk.byteLength;onp(read/file.size);c.enqueue(chunk);}});
+  const out=file.stream().pipeThrough(counter).pipeThrough(new CompressionStream('gzip'));
+  return {blob:await new Response(out).blob(),gz:true};
+}
+
+document.getElementById('uform').addEventListener('submit',async function(e){
   e.preventDefault(); if(!fi.files.length) return;
-  const f=fi.files[0]; const fd=new FormData(); fd.append('file',f);
+  const f=fi.files[0]; cancelled=false; shown=0; target=0;
   p.style.display='none'; z.style.display='none';
-  const card=document.getElementById('upCard'); card.className='up-card'; card.style.display='block';
-  document.getElementById('upFile').textContent=f.name+' · '+fmtB(f.size);
-  document.getElementById('upErr').style.display='none'; document.getElementById('upRetry').style.display='none';
-  document.getElementById('upBar').classList.remove('indet');
-  document.getElementById('upTitle').textContent='Uploading…'; setStep(0); T0=Date.now();
-  const xhr=new XMLHttpRequest(); xhr.open('POST','/');
-  xhr.upload.onprogress=ev=>{ if(!ev.lengthComputable) return;
-    const pct=Math.round(ev.loaded/ev.total*100);
-    document.getElementById('upFill').style.width=pct+'%'; document.getElementById('upPct').textContent=pct+'%';
-    document.getElementById('upBytes').textContent=fmtB(ev.loaded)+' / '+fmtB(ev.total);
-    const sec=(Date.now()-T0)/1000; if(sec>0.3) document.getElementById('upSpeed').textContent=fmtB(ev.loaded/sec)+'/s'; };
-  xhr.upload.onload=()=>{   // bytes are on the server; now it parses/cleans/profiles
-    document.getElementById('upTitle').textContent='Analysing your data…';
-    document.getElementById('upPct').textContent='…'; document.getElementById('upBar').classList.add('indet');
-    document.getElementById('upSpeed').textContent=''; setStep(1);
-    stepTimer=setInterval(()=>{ if(curStep<3) setStep(curStep+1); },
-                          Math.max(900, Math.min(2500, f.size/4000)));  };
+  const card=$('upCard'); card.className='up-card'; card.style.display='block';
+  $('upFile').textContent=f.name+' · '+fmt(f.size);
+  $('upErr').style.display='none'; $('upRetry').style.display='none'; $('upBar').classList.remove('indet');
+  $('upBytes').textContent=''; $('upSpeed').textContent=''; $('upCancel').style.display='inline-flex';
+  $('upIco').className='fas fa-cloud-arrow-up'; if(!raf) raf=requestAnimationFrame(tick);
+  $('upTitle').textContent='Preparing file…'; setStep(0,'0%');
+
+  // 1) compress (live)
+  let packed;
+  try{ packed=await gzipFile(f,r=>{target=r*10; setStep(0,Math.round(r*100)+'%'); $('upBytes').textContent='Compressing '+fmt(r*f.size)+' / '+fmt(f.size);}); }
+  catch(_){ packed={blob:f,gz:false}; }
+  if(cancelled) return;
+  const sent=packed.blob.size;
+  $('upBytes').textContent=packed.gz?`Compressed ${fmt(f.size)} → ${fmt(sent)}`:'';
+  // 2) upload (live bytes, speed, ETA)
+  $('upTitle').textContent='Uploading…'; setStep(1,'0%'); target=10; const t0=Date.now();
+  xhr=new XMLHttpRequest(); xhr.open('POST','/api/upload');
+  xhr.setRequestHeader('Content-Type','application/octet-stream'); xhr.setRequestHeader('X-Filename',f.name);
+  if(packed.gz) xhr.setRequestHeader('X-Encoding','gzip');
+  xhr.upload.onprogress=ev=>{ if(!ev.lengthComputable) return; const r=ev.loaded/ev.total;
+    target=10+r*40; setStep(1,Math.round(r*100)+'%');
+    const sec=(Date.now()-t0)/1000, bps=ev.loaded/Math.max(sec,.2);
+    $('upBytes').textContent=fmt(ev.loaded)+' / '+fmt(ev.total)+(packed.gz?' (compressed)':'');
+    $('upSpeed').textContent=fmt(bps)+'/s · '+(sec>0.8?fmtS((ev.total-ev.loaded)/bps)+' left':''); };
   xhr.onerror=()=>upFail('Network error while uploading. Check your connection and try again.');
   xhr.ontimeout=()=>upFail('The upload timed out. Try a smaller file.');
+  xhr.onabort=()=>{};
   xhr.onload=()=>{
-    clearInterval(stepTimer);
-    if(xhr.responseURL && xhr.responseURL.indexOf('/overview')>-1 && xhr.status===200){
-      document.getElementById('upBar').classList.remove('indet');
-      document.getElementById('upFill').style.width='100%'; document.getElementById('upPct').textContent='100%';
-      setStep(5); card.classList.add('done'); document.getElementById('upIco').className='fas fa-check';
-      document.getElementById('upTitle').textContent='Done! Opening data overview…';
-      setTimeout(()=>{location.href='/overview';},900); return; }
-    // server rendered the upload page again with an error message
-    let msg='Upload failed (HTTP '+xhr.status+').';
-    try{ const el=new DOMParser().parseFromString(xhr.responseText,'text/html').querySelector('main .alert-danger span'); if(el&&el.textContent.trim()) msg=el.textContent.trim(); }catch(_){}
-    if(xhr.status===0||xhr.status>=502) msg='The server is unavailable or waking up (free hosting sleeps when idle). Wait ~30-60 seconds and try again.';
-    upFail(msg); };
-  xhr.send(fd);
+    let j={}; try{j=JSON.parse(xhr.responseText);}catch(_){}
+    if(xhr.status===202){ $('upSpeed').textContent=''; $('upTitle').textContent='Analysing your data…'; target=50; startPoll(j.job); return; }
+    if(xhr.status===0||xhr.status>=502) return upFail('The server is unavailable or waking up (free hosting sleeps when idle). Wait ~30–60 seconds and try again.');
+    upFail(j.error||('Upload failed (HTTP '+xhr.status+').')); };
+  xhr.send(packed.blob);
 });
+
+function startPoll(job){
+  const caps=[30,55,75,100]; let fails=0;
+  pollT=setInterval(async()=>{
+    let s; try{ s=await (await fetch('/api/upload_status',{cache:'no-store'})).json(); fails=0; }
+    catch(_){ if(++fails>20){ upFail('Lost connection to the server while processing.'); } return; }
+    if(s.id!==job) return;
+    if(s.error){ return upFail(s.error); }
+    if(s.done){ clearInterval(pollT); setStep(6); target=100;
+      $('upCard').classList.add('done'); $('upIco').className='fas fa-check'; $('upTitle').textContent='Done! Opening data overview…';
+      $('upCancel').style.display='none'; setTimeout(()=>{location.href='/overview';},700); return; }
+    const st=Math.max(0,s.stage); setStep(2+Math.min(st,3), s.message||'');
+    const cap=caps[Math.min(st,3)];      // creep within a stage so it never looks stuck
+    target=Math.max(target, 50+Math.min(s.progress,cap)/2);
+    target=Math.min(50+(cap-1)/2, target+0.15);
+  },250);
+}
+$('upCancel').onclick=()=>{cancelled=true; if(xhr) xhr.abort(); clearInterval(pollT); resetUp();};
+
 function upFail(msg){
-  clearInterval(stepTimer); const card=document.getElementById('upCard'); card.classList.add('err');
+  clearInterval(pollT); $('upCancel').style.display='none'; const card=document.getElementById('upCard'); card.classList.add('err');
   document.getElementById('upBar').classList.remove('indet'); document.getElementById('upIco').className='fas fa-triangle-exclamation';
   document.getElementById('upTitle').textContent='Upload failed'; document.getElementById('upPct').textContent='';
   const e=document.getElementById('upErr'); e.style.display='flex'; e.innerHTML='<i class="fas fa-exclamation-circle" style="flex-shrink:0"></i><span></span>'; e.querySelector('span').textContent=msg;
   document.getElementById('upRetry').style.display='block'; document.querySelectorAll('#upSteps li').forEach(li=>{if(li.classList.contains('active'))li.classList.remove('active');});
 }
-function resetUp(){document.getElementById('upCard').style.display='none';document.getElementById('upFill').style.width='0';clearF();}
+function resetUp(){clearInterval(pollT);document.getElementById('upCard').style.display='none';shown=target=0;document.getElementById('upFill').style.width='0';clearF();}
 </script>
 {% endblock %}

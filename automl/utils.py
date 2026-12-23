@@ -186,29 +186,30 @@ def create_visualizations(df, target_col=None):
 
     # 1. Missing values heatmap
     fig_missing = plt.figure(figsize=(12, 6))
-    sns.heatmap(df.isnull(), cbar=False, cmap='viridis', yticklabels=False)
+    sns.heatmap(df.isnull().iloc[:, :60], cbar=False, cmap='viridis', yticklabels=False)
     plt.title("Missing Values Heatmap")
     plt.tight_layout()
 
     buf = io.BytesIO()
-    plt.savefig(buf, format='png', dpi=100, bbox_inches='tight')
+    plt.savefig(buf, format='png', dpi=80)
     plt.close(fig_missing)
     buf.seek(0)
     viz_data["missing_heatmap"] = base64.b64encode(buf.read()).decode('utf-8')
 
     # 2. Distribution plots for numeric columns
     numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    numeric_cols = numeric_cols[:12]          # keep charts readable and fast
 
     if numeric_cols:
         n_cols = min(4, len(numeric_cols))
         n_rows = math.ceil(len(numeric_cols) / n_cols)
 
-        fig_dist, axes = plt.subplots(n_rows, n_cols, figsize=(16, n_rows * 4))
+        fig_dist, axes = plt.subplots(n_rows, n_cols, figsize=(16, n_rows * 3.2), squeeze=False)
         axes = axes.flatten()
 
         for idx, col in enumerate(numeric_cols):
             if idx < len(axes):
-                sns.histplot(df[col].dropna(), kde=True, ax=axes[idx], bins=30)
+                axes[idx].hist(df[col].dropna().values, bins=30, color='#2563eb', alpha=.85, edgecolor='white', linewidth=.3)
                 axes[idx].set_title(f'{col} Distribution')
                 axes[idx].tick_params(axis='x', rotation=45)
 
@@ -218,7 +219,7 @@ def create_visualizations(df, target_col=None):
 
         plt.tight_layout()
         buf = io.BytesIO()
-        plt.savefig(buf, format='png', dpi=100, bbox_inches='tight')
+        plt.savefig(buf, format='png', dpi=80)
         plt.close(fig_dist)
         buf.seek(0)
         viz_data["distributions"] = base64.b64encode(buf.read()).decode('utf-8')
@@ -227,13 +228,13 @@ def create_visualizations(df, target_col=None):
     if len(numeric_cols) > 1:
         fig_corr = plt.figure(figsize=(12, 10))
         corr_matrix = df[numeric_cols].corr()
-        sns.heatmap(corr_matrix, annot=True, fmt='.2f', cmap='coolwarm',
+        sns.heatmap(corr_matrix, annot=len(numeric_cols) <= 12, fmt='.2f', cmap='coolwarm',
                    center=0, square=True, cbar_kws={"shrink": 0.8})
         plt.title("Correlation Heatmap")
         plt.tight_layout()
 
         buf = io.BytesIO()
-        plt.savefig(buf, format='png', dpi=100, bbox_inches='tight')
+        plt.savefig(buf, format='png', dpi=80)
         plt.close(fig_corr)
         buf.seek(0)
         viz_data["correlation"] = base64.b64encode(buf.read()).decode('utf-8')
@@ -249,7 +250,7 @@ def create_visualizations(df, target_col=None):
         plt.tight_layout()
 
         buf = io.BytesIO()
-        plt.savefig(buf, format='png', dpi=100, bbox_inches='tight')
+        plt.savefig(buf, format='png', dpi=80)
         plt.close(fig_box)
         buf.seek(0)
         viz_data["boxplots"] = base64.b64encode(buf.read()).decode('utf-8')
@@ -275,7 +276,7 @@ def create_visualizations(df, target_col=None):
 
                 plt.tight_layout()
                 buf = io.BytesIO()
-                plt.savefig(buf, format='png', dpi=100, bbox_inches='tight')
+                plt.savefig(buf, format='png', dpi=80)
                 plt.close(fig_target)
                 buf.seek(0)
                 viz_data["target_relationships"] = base64.b64encode(buf.read()).decode('utf-8')
