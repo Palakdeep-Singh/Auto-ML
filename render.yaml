@@ -4,8 +4,10 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
+    healthCheckPath: /healthz
     # ONE worker: datasets, training progress and results live in process memory.
-    startCommand: gunicorn wsgi:app --workers 1 --threads 8 --timeout 300
+    # /dev/shm keeps gunicorn's heartbeat file off the slow disk (avoids spurious worker timeouts).
+    startCommand: gunicorn wsgi:app --workers 1 --threads 8 --timeout 300 --worker-tmp-dir /dev/shm
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
@@ -15,3 +17,13 @@ services:
         value: openai/gpt-oss-120b
       - key: GROQ_API_KEY
         sync: false   # set in the Render dashboard, never committed
+      - key: N_JOBS
+        value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MAX_UPLOAD_MB
+        value: "25"
+      - key: MAX_ROWS
+        value: "50000"

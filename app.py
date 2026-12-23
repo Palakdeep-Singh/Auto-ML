@@ -51,6 +51,9 @@ AI.load_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 # App setup
 # ---------------------------------------------------------------------------
 app = Flask(__name__)
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "25"))
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
+MAX_ROWS = int(os.environ.get("MAX_ROWS", "50000" if os.environ.get("RENDER") else "500000"))
 app.secret_key = os.environ.get('SECRET_KEY', 'dev-fallback-key-change-in-production')
 
 # ---------------------------------------------------------------------------
@@ -121,10 +124,10 @@ def index():
         file = request.files.get("file")
 
         if not file:
-            return render_template("index.html", error="No file selected")
+            return render_template("upload.html", error="No file selected")
 
         if not file.filename.endswith(".csv"):
-            return render_template("index.html", error="Only CSV files allowed")
+            return render_template("upload.html", error="Only CSV files allowed")
 
         try:
             DATASTORE.clear()
@@ -146,10 +149,15 @@ def index():
                 df = pd.read_csv(io.StringIO(content), engine='python')
 
             if df is None or len(df) == 0:
-                return render_template("index.html", error="Empty dataset")
+                return render_template("upload.html", error="Empty dataset")
+
+            if len(df) > MAX_ROWS:
+                return render_template("upload.html", error=(
+                    f"This file has {len(df):,} rows; this server is limited to {MAX_ROWS:,} rows "
+                    "(memory). Please upload a random sample of your data."))
 
             if len(df.columns) == 0:
-                return render_template("index.html", error="Dataset has no columns")
+                return render_template("upload.html", error="Dataset has no columns")
 
             DATASTORE["original_df"] = df
             DATASTORE["original_missing"] = {
@@ -193,7 +201,7 @@ def index():
                 error_msg = "File too large. Try a smaller file or sample your data first."
             elif "utf-8" in error_msg.lower():
                 error_msg = "Encoding error. Try saving the file as UTF-8 CSV."
-            return render_template("index.html", error=f"Error processing file: {error_msg}")
+            return render_template("upload.html", error=f"Error processing file: {error_msg}")
 
     return render_template("index.html")
 
@@ -908,6 +916,12 @@ def favicon():
 # ---------------------------------------------------------------------------
 # Error handlers
 # ---------------------------------------------------------------------------
+@app.errorhandler(413)
+def too_large(error):
+    return render_template("upload.html",
+                           error=f"File too large. The limit is {MAX_UPLOAD_MB} MB - upload a sample of your data."), 413
+
+
 @app.errorhandler(404)
 def not_found(error):
     try:

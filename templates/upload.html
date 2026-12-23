@@ -11,6 +11,32 @@
 .sample-card:hover{border-color:var(--p);background:var(--pl);transform:translateY(-2px);box-shadow:var(--shadow-md)}
 .s-icon{width:38px;height:38px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:1rem;margin-bottom:10px}
 .file-prev{background:linear-gradient(135deg,var(--pl),#f0f9ff);border:1px solid var(--p2);border-radius:10px;padding:16px}
+
+.up-card{display:none;margin-top:18px;border:1px solid var(--p2);border-radius:14px;padding:26px;background:linear-gradient(135deg,#f5f9ff,#f0fdf9);position:relative;overflow:hidden}
+.up-top{display:flex;align-items:center;gap:16px;margin-bottom:18px}
+.up-ico{width:56px;height:56px;border-radius:14px;background:var(--p);color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.5rem;position:relative;flex-shrink:0}
+.up-ico::after{content:'';position:absolute;inset:-6px;border-radius:18px;border:2px solid var(--p);opacity:0;animation:pulse 1.6s ease-out infinite}
+@keyframes pulse{0%{transform:scale(.85);opacity:.7}100%{transform:scale(1.35);opacity:0}}
+.up-ico i{animation:bob 1.2s ease-in-out infinite}
+@keyframes bob{0%,100%{transform:translateY(2px)}50%{transform:translateY(-4px)}}
+.up-card.done .up-ico{background:var(--s)}.up-card.done .up-ico::after,.up-card.done .up-ico i{animation:none}
+.up-card.err .up-ico{background:var(--d)}.up-card.err .up-ico::after,.up-card.err .up-ico i{animation:none}
+.up-bar{height:10px;background:#dbe5f3;border-radius:6px;overflow:hidden;position:relative}
+.up-fill{height:100%;width:0;border-radius:6px;background:linear-gradient(90deg,var(--p),var(--s));transition:width .25s ease;position:relative}
+.up-fill::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);transform:translateX(-100%);animation:shine 1.3s linear infinite}
+@keyframes shine{to{transform:translateX(100%)}}
+.up-bar.indet .up-fill{width:35%!important;animation:slide 1.4s ease-in-out infinite}
+@keyframes slide{0%{margin-left:-35%}100%{margin-left:100%}}
+.up-steps{list-style:none;margin:20px 0 0;padding:0;display:grid;gap:10px}
+.up-steps li{display:flex;align-items:center;gap:11px;font-size:.86rem;color:var(--text3);transition:color .3s}
+.up-steps .dot{width:24px;height:24px;border-radius:50%;border:2px solid #cbd5e1;display:flex;align-items:center;justify-content:center;font-size:.65rem;color:transparent;flex-shrink:0;transition:all .3s;background:#fff}
+.up-steps li.active{color:var(--text);font-weight:600}
+.up-steps li.active .dot{border-color:var(--p);border-top-color:transparent;animation:spinr .8s linear infinite}
+.up-steps li.ok{color:#065f46}
+.up-steps li.ok .dot{background:var(--s);border-color:var(--s);color:#fff;animation:pop .35s ease}
+@keyframes spinr{to{transform:rotate(360deg)}}
+@keyframes pop{0%{transform:scale(.4)}70%{transform:scale(1.2)}100%{transform:scale(1)}}
+.up-meta{display:flex;justify-content:space-between;font-size:.78rem;color:var(--text2);margin-top:8px;font-family:'DM Mono',monospace}
 </style>
 {% endblock %}
 {% block content %}
@@ -28,7 +54,7 @@
     <h3 style="font-size:1rem;font-weight:700;color:var(--text);margin-bottom:6px">Drag & Drop your CSV file</h3>
     <p style="color:var(--text3);font-size:.86rem;margin-bottom:18px">or click anywhere here to browse</p>
     <span class="btn btn-pri" style="pointer-events:none"><i class="fas fa-folder-open"></i> Browse Files</span>
-    <p style="margin-top:14px;font-size:.74rem;color:#cbd5e1">Supports comma · semicolon · tab · pipe separated · Max 100MB</p>
+    <p style="margin-top:14px;font-size:.74rem;color:#cbd5e1">Supports comma · semicolon · tab · pipe separated · Max 25MB · 50,000 rows</p>
   </div>
 
   <div id="fprev" style="display:none;margin-top:18px">
@@ -47,6 +73,27 @@
         </div>
       </div>
     </div>
+  </div>
+
+
+  <div class="up-card" id="upCard">
+    <div class="up-top">
+      <div class="up-ico"><i class="fas fa-cloud-arrow-up" id="upIco"></i></div>
+      <div style="flex:1;min-width:0"><div id="upTitle" style="font-weight:700;font-size:1rem">Uploading…</div>
+        <div id="upFile" style="font-size:.78rem;color:var(--text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div></div>
+      <b id="upPct" style="font-family:'DM Mono',monospace;font-size:1.3rem;color:var(--p)">0%</b>
+    </div>
+    <div class="up-bar" id="upBar"><div class="up-fill" id="upFill"></div></div>
+    <div class="up-meta"><span id="upBytes"></span><span id="upSpeed"></span></div>
+    <ul class="up-steps" id="upSteps">
+      <li data-s="0"><span class="dot"><i class="fas fa-check"></i></span> Uploading file to server</li>
+      <li data-s="1"><span class="dot"><i class="fas fa-check"></i></span> Detecting separator &amp; parsing rows</li>
+      <li data-s="2"><span class="dot"><i class="fas fa-check"></i></span> Cleaning column names, removing ID &amp; empty columns</li>
+      <li data-s="3"><span class="dot"><i class="fas fa-check"></i></span> Profiling data (types, missing values, statistics)</li>
+      <li data-s="4"><span class="dot"><i class="fas fa-check"></i></span> Preparing overview</li>
+    </ul>
+    <div id="upErr" class="alert alert-danger" style="display:none;margin:18px 0 0"></div>
+    <div id="upRetry" style="display:none;margin-top:12px"><button type="button" class="btn btn-pri" onclick="resetUp()"><i class="fas fa-redo"></i> Try another file</button></div>
   </div>
 
   {% if error %}
@@ -77,8 +124,8 @@
     <a href="/static/customer_churn.csv" download="customer_churn.csv" class="sample-card">
       <div class="s-icon" style="background:var(--sl);color:#065f46"><i class="fas fa-users"></i></div>
       <div style="font-weight:700;font-size:.86rem;color:var(--text);margin-bottom:3px">Customer Churn</div>
-      <div style="font-size:.74rem;color:var(--text3);margin-bottom:8px">Zero-Inflated · 250 rows · 10 features</div>
-      <div style="display:flex;gap:5px;flex-wrap:wrap"><span class="chip" style="background:#faf5ff;color:#7c3aed">Zero-Inflated</span><span class="chip">spend_last_month</span></div>
+      <div style="font-size:.74rem;color:var(--text3);margin-bottom:8px">Classification · 250 rows · 10 features</div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap"><span class="chip chip-b">Classification</span><span class="chip">churned</span></div>
     </a>
     <a href="/static/sample_dataset.csv" download="automl_sample.csv" class="sample-card">
       <div class="s-icon" style="background:#fefce8;color:#d97706"><i class="fas fa-table"></i></div>
@@ -113,5 +160,57 @@ z.addEventListener('drop',e=>{e.preventDefault();z.classList.remove('drag');if(e
 function show(){if(!fi.files.length)return;const f=fi.files[0];document.getElementById('fname').textContent=f.name;document.getElementById('fsize').textContent=fmt(f.size);p.style.display='block';z.style.display='none';}
 function clearF(){fi.value='';p.style.display='none';z.style.display='block';}
 function fmt(b){if(!b)return'0 B';const s=['B','KB','MB','GB'],i=Math.floor(Math.log(b)/Math.log(1024));return(b/Math.pow(1024,i)).toFixed(1)+' '+s[i];}
+
+// ---- animated upload with real byte progress, then staged "server is working" steps
+let T0=0, stepTimer=null, curStep=0;
+function setStep(n){curStep=n;document.querySelectorAll('#upSteps li').forEach(li=>{const i=+li.dataset.s;
+  li.className=i<n?'ok':(i===n?'active':'');});}
+function fmtB(b){return fmt(b);}
+document.getElementById('uform').addEventListener('submit',function(e){
+  e.preventDefault(); if(!fi.files.length) return;
+  const f=fi.files[0]; const fd=new FormData(); fd.append('file',f);
+  p.style.display='none'; z.style.display='none';
+  const card=document.getElementById('upCard'); card.className='up-card'; card.style.display='block';
+  document.getElementById('upFile').textContent=f.name+' · '+fmtB(f.size);
+  document.getElementById('upErr').style.display='none'; document.getElementById('upRetry').style.display='none';
+  document.getElementById('upBar').classList.remove('indet');
+  document.getElementById('upTitle').textContent='Uploading…'; setStep(0); T0=Date.now();
+  const xhr=new XMLHttpRequest(); xhr.open('POST','/');
+  xhr.upload.onprogress=ev=>{ if(!ev.lengthComputable) return;
+    const pct=Math.round(ev.loaded/ev.total*100);
+    document.getElementById('upFill').style.width=pct+'%'; document.getElementById('upPct').textContent=pct+'%';
+    document.getElementById('upBytes').textContent=fmtB(ev.loaded)+' / '+fmtB(ev.total);
+    const sec=(Date.now()-T0)/1000; if(sec>0.3) document.getElementById('upSpeed').textContent=fmtB(ev.loaded/sec)+'/s'; };
+  xhr.upload.onload=()=>{   // bytes are on the server; now it parses/cleans/profiles
+    document.getElementById('upTitle').textContent='Analysing your data…';
+    document.getElementById('upPct').textContent='…'; document.getElementById('upBar').classList.add('indet');
+    document.getElementById('upSpeed').textContent=''; setStep(1);
+    stepTimer=setInterval(()=>{ if(curStep<3) setStep(curStep+1); },
+                          Math.max(900, Math.min(2500, f.size/4000)));  };
+  xhr.onerror=()=>upFail('Network error while uploading. Check your connection and try again.');
+  xhr.ontimeout=()=>upFail('The upload timed out. Try a smaller file.');
+  xhr.onload=()=>{
+    clearInterval(stepTimer);
+    if(xhr.responseURL && xhr.responseURL.indexOf('/overview')>-1 && xhr.status===200){
+      document.getElementById('upBar').classList.remove('indet');
+      document.getElementById('upFill').style.width='100%'; document.getElementById('upPct').textContent='100%';
+      setStep(5); card.classList.add('done'); document.getElementById('upIco').className='fas fa-check';
+      document.getElementById('upTitle').textContent='Done! Opening data overview…';
+      setTimeout(()=>{location.href='/overview';},900); return; }
+    // server rendered the upload page again with an error message
+    let msg='Upload failed (HTTP '+xhr.status+').';
+    try{ const el=new DOMParser().parseFromString(xhr.responseText,'text/html').querySelector('main .alert-danger span'); if(el&&el.textContent.trim()) msg=el.textContent.trim(); }catch(_){}
+    if(xhr.status===0||xhr.status>=502) msg='The server is unavailable or waking up (free hosting sleeps when idle). Wait ~30-60 seconds and try again.';
+    upFail(msg); };
+  xhr.send(fd);
+});
+function upFail(msg){
+  clearInterval(stepTimer); const card=document.getElementById('upCard'); card.classList.add('err');
+  document.getElementById('upBar').classList.remove('indet'); document.getElementById('upIco').className='fas fa-triangle-exclamation';
+  document.getElementById('upTitle').textContent='Upload failed'; document.getElementById('upPct').textContent='';
+  const e=document.getElementById('upErr'); e.style.display='flex'; e.innerHTML='<i class="fas fa-exclamation-circle" style="flex-shrink:0"></i><span></span>'; e.querySelector('span').textContent=msg;
+  document.getElementById('upRetry').style.display='block'; document.querySelectorAll('#upSteps li').forEach(li=>{if(li.classList.contains('active'))li.classList.remove('active');});
+}
+function resetUp(){document.getElementById('upCard').style.display='none';document.getElementById('upFill').style.width='0';clearF();}
 </script>
 {% endblock %}

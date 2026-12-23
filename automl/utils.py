@@ -1,10 +1,6 @@
 # Dataset profiling / EDA helpers (training code lives in automl/engine.py).
 import warnings, io, base64, json, math, time
 import numpy as np, pandas as pd
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-import seaborn as sns
 from pandas.api.types import is_numeric_dtype, is_string_dtype
 from datetime import datetime
 
@@ -175,8 +171,17 @@ def generate_eda_report(df):
 
     return report
 
+def _plt():
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+    return plt, sns
+
+
 def create_visualizations(df, target_col=None):
     """Generate comprehensive visualizations"""
+    plt, sns = _plt()
     viz_data = {}
 
     # 1. Missing values heatmap

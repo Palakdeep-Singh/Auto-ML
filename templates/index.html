@@ -49,7 +49,7 @@
     </div>
     <div class="hero-stats">
       <div class="hs"><div class="hs-v">10+</div><div class="hs-l">ML Models</div></div>
-      <div class="hs"><div class="hs-v">3</div><div class="hs-l">Task Types</div></div>
+      <div class="hs"><div class="hs-v">2</div><div class="hs-l">Task Types</div></div>
       <div class="hs"><div class="hs-v">Auto</div><div class="hs-l">Tuning</div></div>
     </div>
   </div>
@@ -57,7 +57,7 @@
 
 <div style="margin-bottom:10px"><h2 style="font-size:1rem;font-weight:700;color:var(--text);margin-bottom:3px">ML Pipeline</h2><p style="font-size:.8rem;color:var(--text3)">Follow these 7 steps to build your model</p></div>
 <div class="step-grid">
-  {% set steps=[('/upload','1','#eff6ff','#2563eb','upload','Upload Data','Upload any CSV — auto-detects separators'),('/overview','2','#f0fdf4','#059669','table','Explore Data','Auto EDA with stats and charts'),('/target','3','#fef2f2','#dc2626','bullseye','Select Target','Auto-detects regression, classification, zero-inflated'),('/fe_auto','4','#fefce8','#d97706','cogs','Feature Eng.','Encoding, scaling, imputation, outlier handling'),('/feature_selection','5','#faf5ff','#7c3aed','filter','Select Features','Keep the most predictive features'),('/model_training','6','#eff6ff','#2563eb','brain','Train Models','Auto or manual model selection + tuning'),('/results','7','#f0fdf4','#059669','chart-line','Results','Compare models and download artifacts')] %}
+  {% set steps=[('/upload','1','#eff6ff','#2563eb','upload','Upload Data','Upload any CSV — auto-detects separators'),('/overview','2','#f0fdf4','#059669','table','Explore Data','Auto EDA with stats and charts'),('/target','3','#fef2f2','#dc2626','bullseye','Select Target','Auto-detects regression or classification'),('/fe_auto','4','#fefce8','#d97706','cogs','Feature Eng.','Leak-free imputation, encoding and scaling plan'),('/feature_selection','5','#faf5ff','#7c3aed','filter','Select Features','Keep the most predictive features'),('/model_training','6','#eff6ff','#2563eb','brain','Train Models','Auto or manual model selection + tuning'),('/results','7','#f0fdf4','#059669','chart-line','Results','Compare models and download artifacts')] %}
   {% for url,num,bg,col,icon,title,desc in steps %}
   <a href="{{ url }}" class="step-card">
     <div class="step-num" style="background:{{ bg }};color:{{ col }}">{{ num }}</div>
@@ -89,22 +89,20 @@
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px">
     <div>
       <div style="font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--text3);margin-bottom:9px">Regression</div>
-      {% for m in ['Linear Regression','Ridge','Lasso','Random Forest','Gradient Boosting','XGBoost','SVR','KNN'] %}
+      {% for m in ['Linear Regression','Ridge','Lasso','Random Forest','Gradient Boosting','SVR','KNN'] %}
       <div style="display:flex;align-items:center;gap:7px;font-size:.82rem;color:var(--text2);margin-bottom:5px"><i class="fas fa-check-circle" style="color:var(--s);font-size:.72rem"></i> {{ m }}</div>
       {% endfor %}
     </div>
     <div>
       <div style="font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--text3);margin-bottom:9px">Classification</div>
-      {% for m in ['Logistic Regression','Random Forest','Gradient Boosting','XGBoost','SVM','KNN'] %}
+      {% for m in ['Logistic Regression','Random Forest','Gradient Boosting','SVM','KNN'] %}
       <div style="display:flex;align-items:center;gap:7px;font-size:.82rem;color:var(--text2);margin-bottom:5px"><i class="fas fa-check-circle" style="color:var(--p);font-size:.72rem"></i> {{ m }}</div>
       {% endfor %}
     </div>
     <div>
-      <div style="font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--text3);margin-bottom:9px">Zero-Inflated</div>
+      <div style="font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--text3);margin-bottom:9px">How it stays honest</div>
       <div style="background:var(--bg);border-radius:9px;padding:14px;font-size:.82rem;color:var(--text2);line-height:1.65">
-        Two-stage pipeline:<br>
-        <span style="color:var(--p);font-weight:600">Stage 1</span> — Classifier for zero detection<br>
-        <span style="color:var(--s);font-weight:600">Stage 2</span> — Regressor for value prediction
+        Split first, preprocess inside CV,<br>rank by cross-validation,<br>score the test set once.
       </div>
     </div>
   </div>
