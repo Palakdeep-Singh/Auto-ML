@@ -9,7 +9,7 @@
 .col-card input[type=radio]{position:absolute;top:14px;right:14px;accent-color:var(--p)}
 .type-guide{border:1px solid var(--border);border-radius:10px;padding:18px;transition:all .2s}
 .type-guide:hover{border-color:var(--p);box-shadow:var(--shadow)}
-select{width:100%;padding:9px 12px;border:1.5px solid var(--border);border-radius:8px;font-family:'DM Sans',sans-serif;font-size:.86rem;color:var(--text);background:#fff;transition:border-color .2s}
+select{width:100%;padding:9px 12px;border:1.5px solid var(--border);border-radius:8px;font-family:'Plus Jakarta Sans',sans-serif;font-size:.86rem;color:var(--text);background:#fff;transition:border-color .2s}
 select:focus{outline:none;border-color:var(--p)}
 </style>
 {% endblock %}
@@ -34,7 +34,7 @@ select:focus{outline:none;border-color:var(--p)}
           <input type="radio" name="target" value="{{ col.name }}" {% if previous_target==col.name %}checked{% endif %} onchange="selectCard(this)">
           <div style="display:flex;align-items:flex-start;gap:10px;margin-bottom:10px;padding-right:22px">
             <div style="width:34px;height:34px;border-radius:8px;flex-shrink:0;display:flex;align-items:center;justify-content:center;{% if col.type=='binary' %}background:var(--sl);{% elif 'numeric' in col.type %}background:var(--pl);{% elif 'categorical' in col.type %}background:#faf5ff;{% else %}background:var(--bg);{% endif %}">
-              <i class="fas fa-{% if col.type=='binary' %}check-double{% elif 'numeric' in col.type %}chart-line{% elif 'categorical' in col.type %}tags{% else %}columns{% endif %}" style="{% if col.type=='binary' %}color:#059669;{% elif 'numeric' in col.type %}color:var(--p);{% elif 'categorical' in col.type %}color:#7c3aed;{% else %}color:var(--text3);{% endif %}font-size:.9rem"></i>
+              <i class="fas fa-{% if col.type=='binary' %}check-double{% elif 'numeric' in col.type %}chart-line{% elif 'categorical' in col.type %}tags{% else %}columns{% endif %}" style="{% if col.type=='binary' %}color:#0d9488;{% elif 'numeric' in col.type %}color:var(--p);{% elif 'categorical' in col.type %}color:#7c3aed;{% else %}color:var(--text3);{% endif %}font-size:.9rem"></i>
             </div>
             <div style="flex:1;overflow:hidden">
               <div style="font-weight:700;font-size:.87rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ col.name }}</div>
@@ -45,11 +45,11 @@ select:focus{outline:none;border-color:var(--p)}
             </div>
           </div>
           <div style="font-size:.78rem;color:var(--text2);display:flex;justify-content:space-between;margin-bottom:6px">
-            <span>Missing</span><span style="font-family:'DM Mono',monospace">{{ col.missing }}</span>
+            <span>Missing</span><span style="font-family:'JetBrains Mono',monospace">{{ col.missing }}</span>
           </div>
           {% if col.is_zero_inflated and col.zero_percentage != '0%' %}
           <div style="font-size:.78rem;color:var(--text2);display:flex;justify-content:space-between;margin-bottom:6px">
-            <span>Zero Ratio</span><span style="font-family:'DM Mono',monospace;color:#d97706">{{ col.zero_percentage }}</span>
+            <span>Zero Ratio</span><span style="font-family:'JetBrains Mono',monospace;color:#d97706">{{ col.zero_percentage }}</span>
           </div>
           {% endif %}
           {% if col.suggested %}
@@ -87,7 +87,7 @@ select:focus{outline:none;border-color:var(--p)}
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px">
     {% for icon,bg,col,title,sub,items in [
       ('chart-line','var(--pl)','var(--p)','Regression','Predict continuous values',[('Numeric with many unique values'),('Price, temperature, age'),('Metrics: R², RMSE')]),
-      ('check-double','var(--sl)','#059669','Classification','Predict categories/classes',[('2–20 unique categories'),('Yes/No, types, labels'),('Metrics: Accuracy, F1')]),
+      ('check-double','var(--sl)','#0d9488','Classification','Predict categories/classes',[('2–20 unique categories'),('Yes/No, types, labels'),('Metrics: Accuracy, F1')]),
       ('percentage','#fef3c7','#d97706','Zero-Inflated','Mixed zero/non-zero data',[('30–95% zeros in data'),('Sales, claims, counts'),('Two-stage modeling')])
     ] %}
     <div class="type-guide">

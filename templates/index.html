@@ -3,20 +3,20 @@
 {% block page_title %}Dashboard{% endblock %}
 {% block head %}
 <style>
-.hero{background:linear-gradient(135deg,#1e40af 0%,#2563eb 45%,#059669 100%);border-radius:16px;padding:48px 44px;color:#fff;position:relative;overflow:hidden;margin-bottom:28px}
+.hero{background:linear-gradient(135deg,#312e81 0%,#4f46e5 45%,#0d9488 110%);border-radius:26px;padding:56px 52px;box-shadow:0 30px 70px rgba(79,70,229,.28);color:#fff;position:relative;overflow:hidden;margin-bottom:28px}
 .hero::before{content:'';position:absolute;top:-50px;right:-60px;width:280px;height:280px;background:rgba(255,255,255,.06);border-radius:50%}
 .hero::after{content:'';position:absolute;bottom:-70px;right:60px;width:180px;height:180px;background:rgba(255,255,255,.04);border-radius:50%}
 .hero-c{position:relative;z-index:1}
-.hero h1{font-size:2.2rem;font-weight:800;margin-bottom:10px;line-height:1.2;letter-spacing:-.02em}
+.hero h1{font-size:2.7rem;font-weight:800;margin-bottom:12px;line-height:1.1;letter-spacing:-.035em}
 .hero p{font-size:1rem;opacity:.88;max-width:560px;line-height:1.65;margin-bottom:26px}
 .hero-btns{display:flex;gap:10px;flex-wrap:wrap}
-.hbtn-w{background:#fff;color:#2563eb;font-weight:700;padding:11px 24px;border-radius:9px;display:inline-flex;align-items:center;gap:7px;text-decoration:none;transition:all .2s;font-size:.9rem;font-family:'DM Sans',sans-serif}
+.hbtn-w{background:#fff;color:#4f46e5;font-weight:700;padding:11px 24px;border-radius:9px;display:inline-flex;align-items:center;gap:7px;text-decoration:none;transition:all .2s;font-size:.9rem;font-family:'Plus Jakarta Sans',sans-serif}
 .hbtn-w:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,0,0,.16)}
-.hbtn-g{background:rgba(255,255,255,.14);color:#fff;border:1.5px solid rgba(255,255,255,.35);font-weight:600;padding:11px 24px;border-radius:9px;display:inline-flex;align-items:center;gap:7px;text-decoration:none;transition:all .2s;font-size:.9rem;font-family:'DM Sans',sans-serif;backdrop-filter:blur(4px)}
+.hbtn-g{background:rgba(255,255,255,.14);color:#fff;border:1.5px solid rgba(255,255,255,.35);font-weight:600;padding:11px 24px;border-radius:9px;display:inline-flex;align-items:center;gap:7px;text-decoration:none;transition:all .2s;font-size:.9rem;font-family:'Plus Jakarta Sans',sans-serif;backdrop-filter:blur(4px)}
 .hbtn-g:hover{background:rgba(255,255,255,.24);transform:translateY(-2px)}
 .hero-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:32px}
 .hs{background:rgba(255,255,255,.11);border-radius:10px;padding:14px 16px;border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(4px)}
-.hs-v{font-size:1.6rem;font-weight:800;font-family:'DM Mono',monospace}
+.hs-v{font-size:1.6rem;font-weight:800;font-family:'JetBrains Mono',monospace}
 .hs-l{font-size:.73rem;opacity:.78;margin-top:3px}
 .step-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;margin-bottom:28px}
 .step-card{background:#fff;border:1px solid var(--border);border-radius:12px;padding:20px;transition:all .22s;text-decoration:none;display:block}
@@ -30,7 +30,7 @@
 .status-item{background:#fff;border:1px solid var(--border);border-radius:10px;padding:16px;display:flex;align-items:center;gap:12px}
 .sdot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
 .sdot-g{background:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.18)}
-.sdot-b{background:var(--p);box-shadow:0 0 0 3px rgba(37,99,235,.18)}
+.sdot-b{background:var(--p);box-shadow:0 0 0 3px rgba(79,70,229,.18)}
 .sdot-n{background:#cbd5e1}
 </style>
 {% endblock %}
@@ -57,7 +57,7 @@
 
 <div style="margin-bottom:10px"><h2 style="font-size:1rem;font-weight:700;color:var(--text);margin-bottom:3px">ML Pipeline</h2><p style="font-size:.8rem;color:var(--text3)">Follow these 7 steps to build your model</p></div>
 <div class="step-grid">
-  {% set steps=[('/upload','1','#eff6ff','#2563eb','upload','Upload Data','Upload any CSV — auto-detects separators'),('/overview','2','#f0fdf4','#059669','table','Explore Data','Auto EDA with stats and charts'),('/target','3','#fef2f2','#dc2626','bullseye','Select Target','Auto-detects regression or classification'),('/fe_auto','4','#fefce8','#d97706','cogs','Feature Eng.','Leak-free imputation, encoding and scaling plan'),('/feature_selection','5','#faf5ff','#7c3aed','filter','Select Features','Keep the most predictive features'),('/model_training','6','#eff6ff','#2563eb','brain','Train Models','Auto or manual model selection + tuning'),('/results','7','#f0fdf4','#059669','chart-line','Results','Compare models and download artifacts')] %}
+  {% set steps=[('/upload','1','#eef2ff','#4f46e5','upload','Upload Data','Upload any CSV — auto-detects separators'),('/overview','2','#f0fdf4','#0d9488','table','Explore Data','Auto EDA with stats and charts'),('/target','3','#fff1f2','#e11d48','bullseye','Select Target','Auto-detects regression or classification'),('/fe_auto','4','#fefce8','#d97706','cogs','Feature Eng.','Leak-free imputation, encoding and scaling plan'),('/feature_selection','5','#faf5ff','#7c3aed','filter','Select Features','Keep the most predictive features'),('/model_training','6','#eef2ff','#4f46e5','brain','Train Models','Auto or manual model selection + tuning'),('/results','7','#f0fdf4','#0d9488','chart-line','Results','Compare models and download artifacts')] %}
   {% for url,num,bg,col,icon,title,desc in steps %}
   <a href="{{ url }}" class="step-card">
     <div class="step-num" style="background:{{ bg }};color:{{ col }}">{{ num }}</div>

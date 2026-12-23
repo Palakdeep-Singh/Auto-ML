@@ -7,9 +7,9 @@
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
 @media(max-width:900px){.grid2{grid-template-columns:1fr}}
 .chartbox{position:relative;height:320px}
-.num{font-family:'DM Mono',monospace;font-size:.82rem;white-space:nowrap}
+.num{font-family:'JetBrains Mono',monospace;font-size:.82rem;white-space:nowrap}
 .st{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:20px;font-size:.72rem;font-weight:600;white-space:nowrap}
-.st.good_fit{background:var(--sl);color:#065f46}.st.overfitting{background:var(--dl);color:#991b1b}
+.st.good_fit{background:var(--sl);color:#0f766e}.st.overfitting{background:var(--dl);color:#be123c}
 .st.underfitting,.st.no_signal{background:#fff7ed;color:#9a3412}.st.failed{background:#f1f5f9;color:#475569}
 .rowbtn{cursor:pointer}
 .det{display:none;background:#f8fafc}.det.open{display:table-row}
@@ -96,19 +96,19 @@ function tog(k){document.getElementById('det_'+k).classList.toggle('open');}
 
 new Chart(document.getElementById('cAll'),{type:'bar',data:{labels:lbl,datasets:[
   {label:'Train',data:ok.map(m=>m.train_score),backgroundColor:'#94a3b8',borderRadius:4},
-  {label:'CV',data:ok.map(m=>m.cv_mean),backgroundColor:'#2563eb',borderRadius:4},
-  {label:'Test',data:ok.map(m=>m.test_score),backgroundColor:'#059669',borderRadius:4},
-  {label:'Baseline',type:'line',data:ok.map(()=>R.baseline.cv),borderColor:'#dc2626',borderDash:[6,4],pointRadius:0}]},
+  {label:'CV',data:ok.map(m=>m.cv_mean),backgroundColor:'#4f46e5',borderRadius:4},
+  {label:'Test',data:ok.map(m=>m.test_score),backgroundColor:'#0d9488',borderRadius:4},
+  {label:'Baseline',type:'line',data:ok.map(()=>R.baseline.cv),borderColor:'#e11d48',borderDash:[6,4],pointRadius:0}]},
   options:{...common,scales:{y:{title:{display:true,text:R.primary_metric}},x:{ticks:{maxRotation:40,minRotation:25}}}}});
 
 const pts=[];ok.forEach((m,i)=>m.cv_folds.forEach(v=>pts.push({x:i,y:v})));
 new Chart(document.getElementById('cFold'),{type:'scatter',data:{datasets:[
-  {label:'Fold score',data:pts,backgroundColor:'rgba(37,99,235,.55)',pointRadius:5},
+  {label:'Fold score',data:pts,backgroundColor:'rgba(79,70,229,.55)',pointRadius:5},
   {label:'Mean',data:ok.map((m,i)=>({x:i,y:m.cv_mean})),backgroundColor:'#f59e0b',pointStyle:'rectRot',pointRadius:7}]},
   options:{...common,scales:{x:{min:-.5,max:ok.length-.5,ticks:{stepSize:1,callback:v=>lbl[v]||'',maxRotation:40,minRotation:25}},y:{title:{display:true,text:R.primary_metric}}}}});
 
 new Chart(document.getElementById('cTime'),{type:'scatter',data:{datasets:[{label:'Model',
-  data:ok.map(m=>({x:m.fit_time,y:m.cv_mean,name:m.label})),backgroundColor:'#2563eb',pointRadius:7}]},
+  data:ok.map(m=>({x:m.fit_time,y:m.cv_mean,name:m.label})),backgroundColor:'#4f46e5',pointRadius:7}]},
   options:{...common,plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>`${c.raw.name}: ${c.raw.y.toFixed(3)} in ${c.raw.x}s`}}},
    scales:{x:{title:{display:true,text:'fit time (s)'}},y:{title:{display:true,text:'CV '+R.primary_metric}}}}});
 </script>

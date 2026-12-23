@@ -50,15 +50,15 @@
         {% for col_name, col_info in columns.items() %}
         <tr class="col-row" data-type="{{ col_info.type }}">
           <td style="color:var(--text3);font-size:.76rem">{{ loop.index }}</td>
-          <td style="font-weight:600;font-family:'DM Mono',monospace;font-size:.82rem">{{ col_name }}</td>
+          <td style="font-weight:600;font-family:'JetBrains Mono',monospace;font-size:.82rem">{{ col_name }}</td>
           <td>
             <span class="badge {% if 'numeric' in col_info.type %}b-pri{% elif 'categorical' in col_info.type %}b-suc{% elif 'binary' in col_info.type %}b-warn{% else %}b-neu{% endif %}">{{ col_info.type }}</span>
           </td>
-          <td style="font-family:'DM Mono',monospace;font-size:.82rem">{{ col_info.unique_values }}</td>
+          <td style="font-family:'JetBrains Mono',monospace;font-size:.82rem">{{ col_info.unique_values }}</td>
           <td>
             <div style="display:flex;align-items:center">
               <div class="miss-bar"><div class="miss-fill" style="width:{{ col_info.null_percentage|int }}%"></div></div>
-              <span style="font-size:.8rem;font-family:'DM Mono',monospace">{{ "%.1f"|format(col_info.null_percentage) }}%</span>
+              <span style="font-size:.8rem;font-family:'JetBrains Mono',monospace">{{ "%.1f"|format(col_info.null_percentage) }}%</span>
             </div>
           </td>
           <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.8rem;color:var(--text2)">{{ col_info.sample_values|join(', ') }}</td>

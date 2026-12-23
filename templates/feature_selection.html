@@ -4,7 +4,7 @@
 {% block head %}
 <style>
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:5px;background:var(--border);border-radius:3px;outline:none;cursor:pointer}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--p);cursor:pointer;box-shadow:0 2px 6px rgba(37,99,235,.4);transition:transform .15s}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--p);cursor:pointer;box-shadow:0 2px 6px rgba(79,70,229,.4);transition:transform .15s}
 input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2)}
 .method-opt{display:flex;align-items:flex-start;gap:10px;padding:13px;border:1.5px solid var(--border);border-radius:10px;cursor:pointer;transition:all .2s}
 .method-opt.sel{border-color:var(--p);background:var(--pl)}
@@ -52,7 +52,7 @@ input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2)}
         <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:16px">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <span style="font-size:.82rem;color:var(--text2)">Features to select</span>
-            <span style="font-size:1.3rem;font-weight:800;color:var(--p);font-family:'DM Mono',monospace" id="fval">{{ default_n_features }}</span>
+            <span style="font-size:1.3rem;font-weight:800;color:var(--p);font-family:'JetBrains Mono',monospace" id="fval">{{ default_n_features }}</span>
           </div>
           <input type="range" name="n_features" min="3" max="{{ total_features }}" value="{{ default_n_features }}" id="fslide" disabled oninput="document.getElementById('fval').textContent=this.value">
           <div style="display:flex;justify-content:space-between;font-size:.68rem;color:var(--text3);margin-top:4px"><span>3</span><span>{{ total_features//2 }}</span><span>{{ total_features }}</span></div>
@@ -73,11 +73,11 @@ input[type=range]::-webkit-slider-thumb:hover{transform:scale(1.2)}
             {% for f in feature_stats %}
             <tr>
               <td style="color:var(--text3);font-size:.74rem">{{ loop.index }}</td>
-              <td style="font-family:'DM Mono',monospace;font-size:.82rem;font-weight:500">{{ f.name }}</td>
+              <td style="font-family:'JetBrains Mono',monospace;font-size:.82rem;font-weight:500">{{ f.name }}</td>
               <td><span class="chip {% if f.type=='numeric' %}chip-b{% else %}chip-g{% endif %}">{{ f.type }}</span></td>
               <td><div style="display:flex;align-items:center;gap:8px">
                   <div class="corr-bar" style="width:140px"><div class="corr-fill" style="width:{{ f.relevance_pct }}%"></div></div>
-                  <span style="font-size:.78rem;font-family:'DM Mono',monospace">{{ '%.3f'|format(f.relevance) }}</span></div></td>
+                  <span style="font-size:.78rem;font-family:'JetBrains Mono',monospace">{{ '%.3f'|format(f.relevance) }}</span></div></td>
             </tr>
             {% endfor %}
           </tbody>

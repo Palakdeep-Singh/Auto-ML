@@ -6,23 +6,23 @@
 .rs{max-width:1120px;margin:0 auto}
 .hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:20px}
 .hero .sc-val{font-size:1.55rem}
-.hero small{display:block;font-size:.72rem;color:var(--text3);margin-top:4px;font-family:'DM Mono',monospace}
+.hero small{display:block;font-size:.72rem;color:var(--text3);margin-top:4px;font-family:'JetBrains Mono',monospace}
 .verdict{display:flex;gap:14px;align-items:flex-start;border-radius:12px;padding:16px 18px;margin-bottom:20px;border:1px solid}
 .verdict i{font-size:1.4rem;margin-top:2px}
-.verdict.ok{background:var(--sl);border-color:#a7f3d0;color:#065f46}
+.verdict.ok{background:var(--sl);border-color:#a7f3d0;color:#0f766e}
 .verdict.warn{background:#fff7ed;border-color:#fed7aa;color:#9a3412}
-.verdict.bad{background:var(--dl);border-color:#fecaca;color:#991b1b}
+.verdict.bad{background:var(--dl);border-color:#fecaca;color:#be123c}
 .verdict h3{font-size:.98rem;margin-bottom:4px}
 .verdict p{font-size:.85rem;line-height:1.55;margin-top:2px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
 @media(max-width:900px){.grid2{grid-template-columns:1fr}}
 .chartbox{position:relative;height:280px}
-.cm{border-collapse:collapse;font-family:'DM Mono',monospace;font-size:.8rem;margin:auto}
+.cm{border-collapse:collapse;font-family:'JetBrains Mono',monospace;font-size:.8rem;margin:auto}
 .cm td,.cm th{padding:9px 13px;text-align:center;border:1px solid var(--border)}
 .cm th{background:#f8fafc;font-weight:600;font-size:.72rem}
 ul.adv{margin:0;padding-left:18px;font-size:.86rem;line-height:1.7;color:var(--text2)}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:.84rem}
-.kv dt{color:var(--text3)} .kv dd{font-family:'DM Mono',monospace;word-break:break-all}
+.kv dt{color:var(--text3)} .kv dd{font-family:'JetBrains Mono',monospace;word-break:break-all}
 .dl-row{display:flex;flex-wrap:wrap;gap:10px}
 .note{font-size:.76rem;color:var(--text3);line-height:1.5;margin-top:10px}
 </style>
@@ -87,7 +87,7 @@ ul.adv{margin:0;padding-left:18px;font-size:.86rem;line-height:1.7;color:var(--t
       <div class="card-head"><h2 class="card-title"><i class="fas fa-th"></i> Confusion matrix (test)</h2></div>
       <div style="overflow-x:auto"><table class="cm"><tr><th>actual \ predicted</th>{% for l in results.confusion.labels %}<th>{{ l }}</th>{% endfor %}</tr>
         {% for row in results.confusion.matrix %}{% set ri = loop.index0 %}<tr><th>{{ results.confusion.labels[ri] }}</th>
-          {% for v in row %}<td style="{% if loop.index0==ri %}background:#d1fae5;font-weight:700{% elif v>0 %}background:#fee2e2{% endif %}">{{ v }}</td>{% endfor %}</tr>{% endfor %}</table></div>
+          {% for v in row %}<td style="{% if loop.index0==ri %}background:#ccfbf1;font-weight:700{% elif v>0 %}background:#fee2e2{% endif %}">{{ v }}</td>{% endfor %}</tr>{% endfor %}</table></div>
       {% endif %}
     </div>
     <div class="card">
@@ -103,8 +103,8 @@ ul.adv{margin:0;padding-left:18px;font-size:.86rem;line-height:1.7;color:var(--t
     <div class="card-head"><h2 class="card-title"><i class="fas fa-ruler"></i> All metrics — {{ best.label }}</h2></div>
     <div class="tbl-wrap"><table class="data-table"><thead><tr><th>Metric</th><th>Train</th><th>Test</th></tr></thead><tbody>
       {% for k,v in best.test_metrics.items() %}<tr><td><b>{{ k|replace('_',' ')|upper }}</b></td>
-        <td style="font-family:'DM Mono',monospace">{{ '%.4f'|format(best.train_metrics[k]) if k in best.train_metrics else '—' }}</td>
-        <td style="font-family:'DM Mono',monospace">{{ '%.4f'|format(v) }}</td></tr>{% endfor %}
+        <td style="font-family:'JetBrains Mono',monospace">{{ '%.4f'|format(best.train_metrics[k]) if k in best.train_metrics else '—' }}</td>
+        <td style="font-family:'JetBrains Mono',monospace">{{ '%.4f'|format(v) }}</td></tr>{% endfor %}
     </tbody></table></div>
   </div>
 
@@ -153,7 +153,7 @@ ul.adv{margin:0;padding-left:18px;font-size:.86rem;line-height:1.7;color:var(--t
 <script>
 const R = {{ results_json|tojson }};
 const best = R.models.find(m=>m.key===R.best_key);
-const C = {train:'#94a3b8', cv:'#2563eb', test:'#059669', ref:'#dc2626'};
+const C = {train:'#94a3b8', cv:'#4f46e5', test:'#0d9488', ref:'#e11d48'};
 const common = {responsive:true, maintainAspectRatio:false, plugins:{legend:{position:'bottom'}}};
 
 new Chart(document.getElementById('cBars'), {type:'bar',
@@ -173,7 +173,7 @@ if(R.task==='regression' && R.residuals){const r=R.residuals;
   const pts=r.actual.map((a,i)=>({x:a,y:r.predicted[i]}));
   const lo=Math.min(...r.actual,...r.predicted), hi=Math.max(...r.actual,...r.predicted);
   new Chart(document.getElementById('cScatter'), {type:'scatter',
-    data:{datasets:[{label:'Test rows',data:pts,backgroundColor:'rgba(37,99,235,.55)',pointRadius:3},
+    data:{datasets:[{label:'Test rows',data:pts,backgroundColor:'rgba(79,70,229,.55)',pointRadius:3},
       {label:'Perfect',type:'line',data:[{x:lo,y:lo},{x:hi,y:hi}],borderColor:C.ref,borderDash:[6,4],pointRadius:0}]},
     options:{...common, scales:{x:{title:{display:true,text:'actual'}},y:{title:{display:true,text:'predicted'}}}}});}
 
